@@ -65,12 +65,12 @@ METHOD_COLORS = {
     "rtn_tensor":  "#9467bd",
     "rtn_token":   "#ff7f0e",
     "rtn_channel": "#8c564b",
-    "kivi":        "#d62728",   # red -- the baseline KVarN beats
+    "kivi":        "#d62728",   # red
     "kivi_g32":    "#e377c2",
     "kivi_g128":   "#d62728",
     "quarot":      "#1f77b4",   # blue
     "kvquant":     "#bcbd22",
-    "kvarn":       "#2ca02c",   # green -- the proposed method (highlight)
+    "kvarn":       "#2ca02c",   # green
     "kvarn_full":  "#2ca02c",
     "kvarn-full":  "#2ca02c",
     "hadamard-only": "#17becf",
@@ -95,8 +95,8 @@ METHOD_LABELS = {
     "varn-only": "VarN-only",
 }
 
-# Methods we want to highlight (thicker / on top).
-_HIGHLIGHT = {"kvarn", "kvarn_full", "kvarn-full"}
+# Neutral benchmark: no method is privileged, so nothing is highlighted.
+_HIGHLIGHT = set()
 
 
 def _color(name):
@@ -157,9 +157,8 @@ def plot_reconstruction_vs_bits(plt, out_dir):
 
     def _draw(ax, grid, title):
         plotted = 0
-        # Stable, sensible ordering; KVarN drawn last so it sits on top.
-        order = [m for m in grid.keys() if m != "kvarn"] + \
-                (["kvarn"] if "kvarn" in grid else [])
+        # Stable insertion order; no method is drawn on top of the others.
+        order = list(grid.keys())
         for m in order:
             cells = grid.get(m)
             if not isinstance(cells, dict) or m == "fp16":
@@ -207,7 +206,7 @@ def plot_reconstruction_vs_bits(plt, out_dir):
         plt.close(fig)
         print("  [plots] exp1: nothing plottable; skipping reconstruction_vs_bits.")
         return None
-    fig.suptitle("Reconstruction error vs bit-width  (lower = better; KVarN highlighted)",
+    fig.suptitle("Reconstruction error vs bit-width  (lower = better)",
                  fontsize=13, y=1.02)
     path = os.path.join(out_dir, "reconstruction_vs_bits.png")
     fig.tight_layout()
@@ -298,7 +297,7 @@ def plot_accumulation_vs_context(plt, out_dir):
         plt.close(fig)
         print("  [plots] exp2: nothing plottable; skipping accumulation_vs_context.")
         return None
-    fig.suptitle("Error accumulation -- KVarN suppresses decode-time error growth",
+    fig.suptitle("Decode-time error accumulation vs context length (lower = better)",
                  fontsize=13, y=1.01)
     path = os.path.join(out_dir, "accumulation_vs_context.png")
     fig.tight_layout()
@@ -416,7 +415,7 @@ def plot_magnitude_diff_density(plt, out_dir):
         axL.axvline(0.0, color="black", linewidth=0.8, alpha=0.5)
         axL.set_xlabel(r"per-token magnitude diff  $\|K_{dq}\|^2-\|K\|^2$  (zoomed)")
         axL.set_ylabel("density (log)")
-        axL.set_title("Zoomed density: KVarN peaks tightly at 0, KIVI heavy-tailed")
+        axL.set_title("Per-token magnitude-diff density (zoomed)")
         axL.legend(fontsize=8)
         axL.grid(True, which="both", alpha=0.3)
     else:
@@ -465,7 +464,7 @@ def plot_magnitude_diff_density(plt, out_dir):
         axR.text(0.5, 0.5, "no summary stats", ha="center", va="center")
         axR.axis("off")
 
-    fig.suptitle("KVarN collapses per-token magnitude error",
+    fig.suptitle("Per-token magnitude-diff distribution by method",
                  fontsize=13, y=1.01)
     path = os.path.join(out_dir, "magnitude_diff_density.png")
     fig.tight_layout()
