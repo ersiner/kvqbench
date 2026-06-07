@@ -1,0 +1,515 @@
+"""kvarn_bench.common — shared numerical primitives.
+
+Everything here is pure-torch, device-agnostic and batched/vectorized. No
+python loops over tokens in any hot path; group operations use reshape+reduce.
+
+Contents
+--------
+Hadamard
+    hadamard_matrix(n)            normalized Sylvester Walsh-Hadamard [n,n]
+    apply_hadamard(x, H)         rotate along the last (head_dim) axis
+Low-bit packing
+    pack_lowbit(q, bits)         8//bits values per uint8 byte, little-endian
+    unpack_lowbit(p, bits, numel)
+Round-to-nearest (asymmetric affine)
+    rtn_quant_asym(x, bits, dim) -> (code, scale, zero)
+    rtn_dequant(code, scale, zero)
+Variance normalization (VarN / Sinkhorn) -- ported byte-exact from
+reference_source/sinkhorn.py
+    variance_normalize(M, iters=16)  accepts [R,C] or batched [N,R,C]
+Metrics
+    mse, relative_l2, mag_dir_decompose, cosine_drift,
+    em_fraction_at_quantiles, attention
+Accounting
+    aux_bits(...) -- paper-style bits/element contribution of aux params
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional, Sequence, Tuple, Union
+
+import torch
+
+# ---------------------------------------------------------------------------
+# Constants ported verbatim from reference_source/sinkhorn.py
+# ---------------------------------------------------------------------------
+_DEFAULT_ITERATIONS = 16
+_CLIP_STD_MIN = 1e-3
+_CLIP_STD_MAX = 1e3
+_LOG_S_MIN = -0.3
+_LOG_S_MAX = 10.0
+
+
+# ===========================================================================
+# Hadamard
+# ===========================================================================
+def hadamard_matrix(
+    n: int,
+    device: Optional[torch.device] = None,
+    dtype: torch.dtype = torch.float32,
+) -> torch.Tensor:
+    """Normalized Sylvester (Walsh-Hadamard) matrix of order ``n``.
+
+    Built recursively in float64 from the 2x2 kernel, normalized by
+    ``1/sqrt(n)`` so entries are ``+/- 1/sqrt(n)``. The result is symmetric and
+    orthonormal, hence its own inverse: ``H == H.T`` and ``H @ H == I``.
+
+    ``n`` must be a power of two (head_dim=128 satisfies this).
+
+    Args:
+        n:      matrix order (power of two).
+        device: target device (default CPU).
+        dtype:  output dtype (default fp32). Built in fp64 then cast.
+
+    Returns:
+        [n, n] tensor.
+    """
+    if n < 1 or (n & (n - 1)) != 0:
+        raise ValueError(f"hadamard_matrix requires n a power of two, got {n}")
+    H = torch.ones((1, 1), dtype=torch.float64)
+    while H.shape[0] < n:
+        H = torch.cat(
+            [torch.cat([H, H], dim=1), torch.cat([H, -H], dim=1)],
+            dim=0,
+        )
+    H = H / math.sqrt(n)
+    out = H.to(dtype=dtype)
+    if device is not None:
+        out = out.to(device=device)
+    return out
+
+
+def apply_hadamard(x: torch.Tensor, H: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Apply a Hadamard rotation along the last (head_dim) axis.
+
+    Computes ``x @ H`` where ``H`` is [D, D] with D == x.shape[-1]. Because the
+    Sylvester Hadamard is symmetric and orthonormal, the same call inverts the
+    rotation: ``apply_hadamard(apply_hadamard(x)) == x``.
+
+    Args:
+        x: [..., D] tensor.
+        H: optional precomputed [D, D] matrix; built on x's device/dtype if None.
+
+    Returns:
+        [..., D] rotated tensor, same dtype as ``x``.
+    """
+    D = x.shape[-1]
+    if H is None:
+        H = hadamard_matrix(D, device=x.device, dtype=torch.float32)
+    # Promote to fp32 for the matmul (bf16/fp16 Hadamard accumulation is lossy),
+    # then cast back to the input dtype so the round-trip stays exact in fp32.
+    orig_dtype = x.dtype
+    out = x.to(torch.float32) @ H.to(device=x.device, dtype=torch.float32)
+    return out.to(orig_dtype)
+
+
+# ===========================================================================
+# Low-bit packing  (matches reference_source kvarn_store/_pack_lowbit)
+# ===========================================================================
+def pack_lowbit(q: torch.Tensor, bits: int) -> torch.Tensor:
+    """Pack ``bits``-bit unsigned integer codes into uint8.
+
+    ``PACK = 8 // bits`` values per byte. The value at last-dim index ``c`` lands
+    in byte ``c // PACK`` at bit-shift ``(c % PACK) * bits`` (little-endian within
+    the byte, low index = low bits). Matches the reference decode kernel's unpack
+    convention exactly.
+
+    Args:
+        q:    integer tensor in ``[0, 2^bits - 1]``; last dim divisible by PACK.
+        bits: one of {2, 3, 4, 8}. (3-bit is supported: PACK=2, packs 2 values
+              into the low 6 bits of each byte, top 2 bits unused.)
+
+    Returns:
+        uint8 tensor of shape ``[..., C // PACK]``.
+    """
+    if bits not in (2, 3, 4, 8):
+        raise ValueError(f"pack_lowbit supports bits in {{2,3,4,8}}, got {bits}")
+    pack = 8 // bits
+    C = q.shape[-1]
+    if C % pack != 0:
+        raise ValueError(f"last dim {C} must be divisible by {pack} for {bits}-bit")
+    mask = (1 << bits) - 1
+    qq = (q.to(torch.uint8) & mask).reshape(*q.shape[:-1], C // pack, pack)
+    out = qq[..., 0].clone()
+    for j in range(1, pack):
+        out = out | (qq[..., j] << (j * bits))
+    return out.to(torch.uint8)
+
+
+def unpack_lowbit(p: torch.Tensor, bits: int, numel: int) -> torch.Tensor:
+    """Inverse of :func:`pack_lowbit`.
+
+    Args:
+        p:     uint8 packed tensor of shape ``[..., numel // PACK]``.
+        bits:  one of {2, 3, 4, 8}.
+        numel: the ORIGINAL (unpacked) last-dim length.
+
+    Returns:
+        uint8 tensor of shape ``[..., numel]`` with values in ``[0, 2^bits - 1]``.
+    """
+    if bits not in (2, 3, 4, 8):
+        raise ValueError(f"unpack_lowbit supports bits in {{2,3,4,8}}, got {bits}")
+    pack = 8 // bits
+    if numel % pack != 0:
+        raise ValueError(f"numel {numel} must be divisible by {pack} for {bits}-bit")
+    mask = (1 << bits) - 1
+    p = p.to(torch.uint8)
+    # vals[..., j] = (p >> (j*bits)) & mask ; then interleave back to length numel
+    vals = torch.stack(
+        [((p >> (j * bits)) & mask) for j in range(pack)], dim=-1
+    )  # [..., numel//pack, pack]
+    out = vals.reshape(*p.shape[:-1], numel)
+    return out.to(torch.uint8)
+
+
+# ===========================================================================
+# Asymmetric affine RTN
+# ===========================================================================
+def rtn_quant_asym(
+    x: torch.Tensor,
+    bits: int,
+    dim: Optional[Union[int, Sequence[int]]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Asymmetric affine round-to-nearest quantization.
+
+    ``scale = (max - min) / (2^bits - 1)``, ``zero = round(-min / scale)``,
+    ``code = clip(round(x/scale) + zero, 0, qmax)``. Dequant:
+    ``x_hat = scale * (code - zero)`` (see :func:`rtn_dequant`).
+
+    Reduction granularity is controlled by ``dim``:
+        None  -> per-tensor (single scalar scale/zero over all elements)
+        -1    -> per-token   (reduce over head_dim on [...,T,D])
+        -2    -> per-channel (reduce over seq_len on [...,T,D])
+        (a,b) -> reduce over multiple axes
+
+    The returned scale/zero are broadcast-shaped (keepdim) against ``x``.
+
+    Returns:
+        (code float tensor in [0, qmax], scale, zero) all broadcastable to ``x``.
+    """
+    qmax = (1 << bits) - 1
+    xf = x.to(torch.float32)
+    if dim is None:
+        xmax = xf.max()
+        xmin = xf.min()
+    else:
+        dims = (dim,) if isinstance(dim, int) else tuple(dim)
+        xmax = xf.amax(dim=dims, keepdim=True)
+        xmin = xf.amin(dim=dims, keepdim=True)
+    scale = ((xmax - xmin) / qmax).clamp_min(1e-8)
+    zero = torch.round(-xmin / scale)
+    code = torch.clamp(torch.round(xf / scale) + zero, 0, qmax)
+    return code, scale, zero
+
+
+def rtn_dequant(
+    code: torch.Tensor, scale: torch.Tensor, zero: torch.Tensor
+) -> torch.Tensor:
+    """Inverse of :func:`rtn_quant_asym`: ``scale * (code - zero)``."""
+    return scale * (code.to(scale.dtype) - zero)
+
+
+# ===========================================================================
+# Variance normalization  (VarN / Sinkhorn) -- ported from sinkhorn.py
+# ===========================================================================
+def _imbalance(tile: torch.Tensor) -> torch.Tensor:
+    """Sum of per-column-std spread and per-row-std spread (std-based).
+
+    Works on the last two axes of ``tile`` (so it accepts [R,C] or [N,R,C]).
+    Lower is better; a perfectly balanced tile gives ``imbalance == 2``.
+    Returns a scalar for [R,C] input or [N] for [N,R,C].
+    """
+    sc = tile.std(dim=-2)  # reduce over rows  -> per-column std, shape [...,C]
+    sr = tile.std(dim=-1)  # reduce over cols  -> per-row    std, shape [...,R]
+    return (
+        sc.amax(dim=-1) / sc.amin(dim=-1).clamp_min(1e-8)
+        + sr.amax(dim=-1) / sr.amin(dim=-1).clamp_min(1e-8)
+    )
+
+
+def variance_normalize(
+    M: torch.Tensor,
+    iters: int = _DEFAULT_ITERATIONS,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Log-domain alternating std-balancing (VarN), ported byte-exact.
+
+    Balances the last two axes so both row-std and column-std become uniform.
+    Accepts a single tile ``[R, C]`` OR a batch ``[N, R, C]`` (balances the last
+    two axes per-N). The invariant ``balanced == M / s_col / s_row`` holds.
+
+    Faithful to ``reference_source/sinkhorn.py``:
+      * log space, accumulating ``log(std)`` (sample std, ddof=1);
+      * COLUMN pass first, then ROW pass, 16 iters by default;
+      * ``cur`` recomputed from the ORIGINAL ``M`` each sub-step;
+      * std clamp [1e-3, 1e3]; accumulated log-scale clip [-0.3, 10.0];
+      * best-so-far snapshot (taken before the loop, updated on ``imb <= best``);
+      * imbalance metric is std-based (see :func:`_imbalance`).
+
+    Args:
+        M:     [R, C] or [N, R, C] real tensor (cast to fp32 internally).
+        iters: number of alternating col/row passes (default 16).
+
+    Returns:
+        balanced: same shape as ``M``, fp32.
+        s_col:    [1, C] (or [N, 1, C]) fp32 -- scale along axis -1.
+        s_row:    [R, 1] (or [N, R, 1]) fp32 -- scale along axis -2.
+    """
+    if M.dim() == 2:
+        return _variance_normalize_2d(M, iters)
+    if M.dim() == 3:
+        return _variance_normalize_batched(M, iters)
+    raise ValueError(f"variance_normalize expects 2D or 3D, got {M.dim()}D")
+
+
+def _variance_normalize_2d(
+    tile: torch.Tensor, iterations: int
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    m = tile.to(torch.float32)
+    R, C = m.shape
+    dev = m.device
+
+    log_s_col = torch.zeros(1, C, device=dev)
+    log_s_row = torch.zeros(R, 1, device=dev)
+
+    cur = m / log_s_col.exp() / log_s_row.exp()
+    imb_best = _imbalance(cur)
+    sc_best = log_s_col.exp().clone()
+    sr_best = log_s_row.exp().clone()
+
+    for _ in range(iterations):
+        col_std = cur.std(dim=0, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_col = (log_s_col + col_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
+        cur = m / log_s_col.exp() / log_s_row.exp()
+
+        row_std = cur.std(dim=1, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_row = (log_s_row + row_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
+        cur = m / log_s_col.exp() / log_s_row.exp()
+
+        imb = _imbalance(cur)
+        if imb <= imb_best:
+            imb_best = imb
+            sc_best = log_s_col.exp().clone()
+            sr_best = log_s_row.exp().clone()
+
+    balanced = m / sc_best / sr_best
+    return balanced, sc_best, sr_best
+
+
+def _variance_normalize_batched(
+    tiles: torch.Tensor, iterations: int
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    m = tiles.to(torch.float32)
+    N, R, C = m.shape
+    dev = m.device
+
+    log_s_col = torch.zeros(N, 1, C, device=dev)
+    log_s_row = torch.zeros(N, R, 1, device=dev)
+
+    cur = m / log_s_col.exp() / log_s_row.exp()
+    imb_best = _imbalance(cur)  # [N]
+    sc_best = log_s_col.exp().clone()
+    sr_best = log_s_row.exp().clone()
+
+    for _ in range(iterations):
+        col_std = cur.std(dim=1, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_col = (log_s_col + col_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
+        cur = m / log_s_col.exp() / log_s_row.exp()
+
+        row_std = cur.std(dim=2, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_row = (log_s_row + row_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
+        cur = m / log_s_col.exp() / log_s_row.exp()
+
+        imb = _imbalance(cur)  # [N]
+        better = imb <= imb_best
+        if better.any():
+            mask = better.view(N, 1, 1).to(log_s_col.dtype)
+            sc_best = mask * log_s_col.exp() + (1 - mask) * sc_best
+            sr_best = mask * log_s_row.exp() + (1 - mask) * sr_best
+            imb_best = torch.where(better, imb, imb_best)
+
+    balanced = m / sc_best / sr_best
+    return balanced, sc_best, sr_best
+
+
+# ===========================================================================
+# Metrics
+# ===========================================================================
+def mse(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Mean squared error over all elements; returns a 0-dim tensor (fp32)."""
+    d = a.to(torch.float32) - b.to(torch.float32)
+    return (d * d).mean()
+
+
+def relative_l2(
+    ref: torch.Tensor,
+    approx: torch.Tensor,
+    dim: Optional[Union[int, Sequence[int]]] = None,
+    eps: float = 1e-12,
+) -> torch.Tensor:
+    """Relative L2 error ``||approx - ref|| / ||ref||``.
+
+    With ``dim=None`` returns a global scalar. Otherwise reduces over ``dim``
+    (keepdim=False), giving e.g. per-token (dim=-1) or per-channel (dim=-2) error.
+    """
+    r = ref.to(torch.float32)
+    a = approx.to(torch.float32)
+    if dim is None:
+        num = torch.linalg.vector_norm(a - r)
+        den = torch.linalg.vector_norm(r).clamp_min(eps)
+        return num / den
+    dims = (dim,) if isinstance(dim, int) else tuple(dim)
+    num = torch.sqrt(((a - r) ** 2).sum(dim=dims))
+    den = torch.sqrt((r ** 2).sum(dim=dims)).clamp_min(eps)
+    return num / den
+
+
+def mag_dir_decompose(
+    K: torch.Tensor,
+    K_hat: torch.Tensor,
+    eps: float = 1e-12,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per-token magnitude/direction error decomposition.
+
+    For each token (row over the last/head_dim axis):
+        E_M = (||k|| - ||k_hat||)^2                      (magnitude error)
+        E_D = 2 * ||k|| * ||k_hat|| * (1 - cos theta)    (direction error)
+        E_T = ||k - k_hat||^2                            (total)
+    and algebraically ``E_M + E_D == E_T`` (verified to within fp tolerance).
+
+    Args:
+        K, K_hat: [..., D] tensors (reduction is over the last axis).
+
+    Returns:
+        (E_M, E_D, E_T) each of shape ``K.shape[:-1]`` (per-token), fp32.
+    """
+    k = K.to(torch.float32)
+    kh = K_hat.to(torch.float32)
+    nk = torch.linalg.vector_norm(k, dim=-1)
+    nkh = torch.linalg.vector_norm(kh, dim=-1)
+    dot = (k * kh).sum(dim=-1)
+    cos = dot / (nk * nkh).clamp_min(eps)
+    E_M = (nk - nkh) ** 2
+    E_D = 2.0 * nk * nkh * (1.0 - cos)
+    E_T = ((k - kh) ** 2).sum(dim=-1)
+    return E_M, E_D, E_T
+
+
+def cosine_drift(a: torch.Tensor, b: torch.Tensor, eps: float = 1e-12) -> torch.Tensor:
+    """Cosine drift ``1 - cos(a, b)`` along the last axis.
+
+    Returns shape ``a.shape[:-1]`` (per-vector). 0 == identical direction.
+    """
+    af = a.to(torch.float32)
+    bf = b.to(torch.float32)
+    dot = (af * bf).sum(dim=-1)
+    na = torch.linalg.vector_norm(af, dim=-1)
+    nb = torch.linalg.vector_norm(bf, dim=-1)
+    cos = dot / (na * nb).clamp_min(eps)
+    return 1.0 - cos
+
+
+def em_fraction_at_quantiles(
+    E_M: torch.Tensor,
+    E_T: torch.Tensor,
+    quantiles: Sequence[float] = (0.001, 0.01, 0.05, 0.10, 0.50),
+) -> dict:
+    """Fraction of total error attributable to magnitude, at top error quantiles.
+
+    Tokens are ranked by ``E_T`` (descending). For each ``q`` in ``quantiles`` the
+    top-``q`` fraction of tokens is selected and the aggregate
+    ``sum(E_M) / sum(E_T)`` over that set is reported.
+
+    Args:
+        E_M, E_T: per-token tensors of identical shape (any leading dims;
+                  flattened internally).
+        quantiles: top fractions, e.g. {0.1%, 1%, 5%, 10%, 50%}.
+
+    Returns:
+        dict mapping each quantile (float) -> E_M/E_T fraction (python float).
+    """
+    em = E_M.reshape(-1).to(torch.float32)
+    et = E_T.reshape(-1).to(torch.float32)
+    n = et.numel()
+    order = torch.argsort(et, descending=True)
+    em_s = em[order]
+    et_s = et[order]
+    out = {}
+    for q in quantiles:
+        k = max(1, int(math.ceil(q * n)))
+        num = em_s[:k].sum()
+        den = et_s[:k].sum().clamp_min(1e-30)
+        out[float(q)] = float((num / den).item())
+    return out
+
+
+def attention(
+    q: torch.Tensor,
+    K: torch.Tensor,
+    V: torch.Tensor,
+    causal: bool = False,
+) -> torch.Tensor:
+    """Scaled dot-product attention output ``softmax(qK^T/sqrt(d)) V``.
+
+    Supports both a multi-query input ``q`` of shape ``[..., Tq, D]`` and a
+    single-step query ``[..., D]`` (returns ``[..., D]``). ``K``/``V`` are
+    ``[..., Tk, D]``. Leading dims must broadcast across q/K/V.
+
+    Args:
+        q:      [..., Tq, D] or [..., D].
+        K, V:   [..., Tk, D].
+        causal: if True (only meaningful for the multi-query form) apply a causal
+                mask aligning the LAST Tq keys with the queries (key index j is
+                visible to query i iff ``j <= i + (Tk - Tq)``).
+
+    Returns:
+        [..., Tq, D] (multi-query) or [..., D] (single-step), dtype of ``q``.
+    """
+    single_step = q.dim() == K.dim() - 1
+    qf = q.to(torch.float32)
+    Kf = K.to(torch.float32)
+    Vf = V.to(torch.float32)
+    D = Kf.shape[-1]
+    scale = 1.0 / math.sqrt(D)
+
+    if single_step:
+        qf = qf.unsqueeze(-2)  # [..., 1, D]
+
+    scores = torch.matmul(qf, Kf.transpose(-1, -2)) * scale  # [..., Tq, Tk]
+
+    if causal and not single_step:
+        Tq = qf.shape[-2]
+        Tk = Kf.shape[-2]
+        offset = Tk - Tq
+        i = torch.arange(Tq, device=scores.device).unsqueeze(-1)  # [Tq,1]
+        j = torch.arange(Tk, device=scores.device).unsqueeze(0)   # [1,Tk]
+        allowed = j <= (i + offset)
+        scores = scores.masked_fill(~allowed, float("-inf"))
+
+    attn = torch.softmax(scores, dim=-1)
+    out = torch.matmul(attn, Vf)  # [..., Tq, D]
+
+    if single_step:
+        out = out.squeeze(-2)  # [..., D]
+    return out.to(q.dtype)
+
+
+# ===========================================================================
+# Bit-budget accounting
+# ===========================================================================
+def aux_bits(
+    n_aux_params: int,
+    group_size: int,
+    aux_bits_each: float = 8.0,
+) -> float:
+    """Bits-per-element contributed by ``n_aux_params`` aux values per G-group.
+
+    Each group of ``group_size`` quantized elements carries ``n_aux_params``
+    auxiliary parameters (scales / zero-points). At ``aux_bits_each`` bits apiece
+    the per-element overhead is ``n_aux_params * aux_bits_each / group_size``.
+
+    Example (paper accounting, G=128): one FP8 scale + one FP16 zero per group ->
+    ``aux_bits(1, 128, 8) + aux_bits(1, 128, 16) = 0.0625 + 0.125 = 0.1875``,
+    which on top of 2-bit codes lands near the reported ~2.3 bits/element budget.
+    """
+    return n_aux_params * aux_bits_each / float(group_size)

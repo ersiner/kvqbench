@@ -1,0 +1,319 @@
+"""Torch-free NumPy validation of KVarN core math.
+
+This module re-implements the *numerical contracts* of the suite's hot paths in
+pure NumPy so they can be exercised on a machine without torch/CUDA (e.g. local
+Python 3.14). It deliberately mirrors the exact conventions of:
+
+  * ``kvarn_bench/common.py``         (Hadamard, pack/unpack, VarN/sinkhorn)
+  * ``kvarn_bench/methods/kvarn.py``  (asymmetric per-row RTN, scale absorption)
+  * ``kvarn_bench/reference_source/sinkhorn.py`` (byte-exact VarN algorithm)
+
+Each test asserts an algebraic invariant the GPU code relies on. The real
+torch/CUDA smoke test runs later on the RunPod 4090; this is the cheap pre-flight.
+
+Covered:
+  (a) Sylvester Hadamard is orthonormal AND symmetric (H == H.T, H @ H == I).
+  (b) Asymmetric per-row RTN round-trip max-error <= scale/2 within a group.
+  (c) pack/unpack is lossless for bits in {2, 4, 8}.
+  (d) VarN alternating std-balancing reduces the imbalance metric vs the
+      unbalanced tile AND is invertible (M ~= balanced * s_row * s_col).
+
+Run directly (``python3 tests/test_logic_numpy.py``) for a human summary, or via
+``pytest`` (each ``test_*`` function is an independent assertion).
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# Constants ported verbatim from reference_source/sinkhorn.py & common.py
+# ---------------------------------------------------------------------------
+_DEFAULT_ITERATIONS = 16
+_CLIP_STD_MIN = 1e-3
+_CLIP_STD_MAX = 1e3
+_LOG_S_MIN = -0.3
+_LOG_S_MAX = 10.0
+
+
+# ===========================================================================
+# (a) Hadamard -- numpy port of common.hadamard_matrix
+# ===========================================================================
+def hadamard_matrix(n: int) -> np.ndarray:
+    """Normalized Sylvester (Walsh-Hadamard) matrix of order n (power of two).
+
+    Mirrors ``common.hadamard_matrix``: recursive build in float64 from the 2x2
+    kernel, then normalize by 1/sqrt(n) so entries are +/- 1/sqrt(n). Symmetric,
+    orthonormal, hence its own inverse.
+    """
+    if n < 1 or (n & (n - 1)) != 0:
+        raise ValueError(f"hadamard_matrix requires n a power of two, got {n}")
+    H = np.ones((1, 1), dtype=np.float64)
+    while H.shape[0] < n:
+        top = np.concatenate([H, H], axis=1)
+        bot = np.concatenate([H, -H], axis=1)
+        H = np.concatenate([top, bot], axis=0)
+    return H / math.sqrt(n)
+
+
+# ===========================================================================
+# (b) Asymmetric per-row RTN -- numpy port of kvarn._rtn_per_row
+#     (zp = row-min, scale = (max-min)/qmax clamp_min 1e-10), per-row group.
+# ===========================================================================
+def rtn_per_row(M: np.ndarray, bits: int):
+    """Asymmetric per-row RTN over the last axis (whole row = one group).
+
+    Returns (code, scale, zp). Matches ``kvarn._rtn_per_row`` /
+    reference ``_asymmetric_rtn_per_row``.
+    """
+    qmax = (1 << bits) - 1
+    lo = M.min(axis=-1, keepdims=True)
+    hi = M.max(axis=-1, keepdims=True)
+    scale = np.maximum((hi - lo) / qmax, 1e-10)
+    zp = lo
+    code = np.clip(np.round((M - zp) / scale), 0, qmax)
+    return code, scale, zp
+
+
+def rtn_dequant_per_row(code: np.ndarray, scale: np.ndarray, zp: np.ndarray) -> np.ndarray:
+    """Inverse of :func:`rtn_per_row`: ``code * scale + zp`` (KVarN convention)."""
+    return code * scale + zp
+
+
+# ===========================================================================
+# (c) Low-bit pack/unpack -- numpy port of common.{pack,unpack}_lowbit
+#     PACK = 8 // bits values per uint8, little-endian within the byte.
+# ===========================================================================
+def pack_lowbit(q: np.ndarray, bits: int) -> np.ndarray:
+    if bits not in (2, 3, 4, 8):
+        raise ValueError(f"pack_lowbit supports bits in {{2,3,4,8}}, got {bits}")
+    pack = 8 // bits
+    C = q.shape[-1]
+    if C % pack != 0:
+        raise ValueError(f"last dim {C} must be divisible by {pack} for {bits}-bit")
+    mask = (1 << bits) - 1
+    qq = (q.astype(np.uint8) & mask).reshape(*q.shape[:-1], C // pack, pack)
+    out = qq[..., 0].copy()
+    for j in range(1, pack):
+        out = out | (qq[..., j] << (j * bits)).astype(np.uint8)
+    return out.astype(np.uint8)
+
+
+def unpack_lowbit(p: np.ndarray, bits: int, numel: int) -> np.ndarray:
+    if bits not in (2, 3, 4, 8):
+        raise ValueError(f"unpack_lowbit supports bits in {{2,3,4,8}}, got {bits}")
+    pack = 8 // bits
+    if numel % pack != 0:
+        raise ValueError(f"numel {numel} must be divisible by {pack} for {bits}-bit")
+    mask = (1 << bits) - 1
+    p = p.astype(np.uint8)
+    vals = np.stack(
+        [((p >> (j * bits)) & mask) for j in range(pack)], axis=-1
+    )  # [..., numel//pack, pack]
+    out = vals.reshape(*p.shape[:-1], numel)
+    return out.astype(np.uint8)
+
+
+# ===========================================================================
+# (d) VarN / sinkhorn -- numpy port of common._variance_normalize_2d
+#     log space, COLUMN pass then ROW pass, std clamp + log-scale clip,
+#     best-so-far selection, std-based imbalance.
+# ===========================================================================
+def _std(x: np.ndarray, axis: int, keepdims: bool) -> np.ndarray:
+    """Sample std (ddof=1) -- matches torch.std default (unbiased)."""
+    return x.std(axis=axis, keepdims=keepdims, ddof=1)
+
+
+def imbalance(tile: np.ndarray) -> np.ndarray:
+    """Std-based imbalance: column-std spread + row-std spread. Lower is better;
+    a perfectly balanced tile gives 2.0. Mirrors ``common._imbalance``."""
+    sc = _std(tile, axis=-2, keepdims=False)  # per-column std, [..., C]
+    sr = _std(tile, axis=-1, keepdims=False)  # per-row std,    [..., R]
+    return (
+        sc.max(axis=-1) / np.maximum(sc.min(axis=-1), 1e-8)
+        + sr.max(axis=-1) / np.maximum(sr.min(axis=-1), 1e-8)
+    )
+
+
+def variance_normalize_2d(tile: np.ndarray, iterations: int = _DEFAULT_ITERATIONS):
+    """2D log-domain alternating std-balancing. Returns (balanced, s_col, s_row)
+    with invariant ``balanced == tile / s_col / s_row``. Byte-faithful port of
+    ``common._variance_normalize_2d``."""
+    m = tile.astype(np.float64)
+    R, C = m.shape
+
+    log_s_col = np.zeros((1, C), dtype=np.float64)
+    log_s_row = np.zeros((R, 1), dtype=np.float64)
+
+    cur = m / np.exp(log_s_col) / np.exp(log_s_row)
+    imb_best = imbalance(cur)
+    sc_best = np.exp(log_s_col).copy()
+    sr_best = np.exp(log_s_row).copy()
+
+    for _ in range(iterations):
+        col_std = np.clip(_std(cur, axis=0, keepdims=True), _CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_col = np.clip(log_s_col + np.log(col_std), _LOG_S_MIN, _LOG_S_MAX)
+        cur = m / np.exp(log_s_col) / np.exp(log_s_row)
+
+        row_std = np.clip(_std(cur, axis=1, keepdims=True), _CLIP_STD_MIN, _CLIP_STD_MAX)
+        log_s_row = np.clip(log_s_row + np.log(row_std), _LOG_S_MIN, _LOG_S_MAX)
+        cur = m / np.exp(log_s_col) / np.exp(log_s_row)
+
+        imb = imbalance(cur)
+        if imb <= imb_best:
+            imb_best = imb
+            sc_best = np.exp(log_s_col).copy()
+            sr_best = np.exp(log_s_row).copy()
+
+    balanced = m / sc_best / sr_best
+    return balanced, sc_best, sr_best
+
+
+# ===========================================================================
+# Tests
+# ===========================================================================
+def test_hadamard_orthonormal_symmetric():
+    """(a) H == H.T and H @ H == I for several powers of two."""
+    for n in (2, 4, 8, 16, 128):
+        H = hadamard_matrix(n)
+        # entries are +/- 1/sqrt(n)
+        assert np.allclose(np.abs(H), 1.0 / math.sqrt(n)), f"n={n} entry magnitude"
+        # symmetric
+        assert np.allclose(H, H.T, atol=1e-12), f"n={n} not symmetric"
+        # orthonormal -> own inverse
+        I = np.eye(n)
+        assert np.allclose(H @ H, I, atol=1e-10), f"n={n} H@H != I"
+        assert np.allclose(H @ H.T, I, atol=1e-10), f"n={n} H@H.T != I"
+        # round-trip on data: (x @ H) @ H == x
+        rng = np.random.default_rng(0)
+        x = rng.standard_normal((5, n))
+        assert np.allclose((x @ H) @ H, x, atol=1e-10), f"n={n} rotate round-trip"
+
+
+def test_rtn_round_trip_maxerr_within_half_scale():
+    """(b) Asymmetric per-row RTN dequant error <= scale/2 within each group."""
+    rng = np.random.default_rng(1)
+    for bits in (2, 3, 4, 8):
+        # rows are independent groups; mix scales so each row has its own range
+        R, C = 32, 128
+        M = rng.standard_normal((R, C)) * rng.uniform(0.1, 5.0, size=(R, 1))
+        M = M + rng.uniform(-3.0, 3.0, size=(R, 1))  # per-row offset
+        code, scale, zp = rtn_per_row(M, bits)
+        M_hat = rtn_dequant_per_row(code, scale, zp)
+        err = np.abs(M - M_hat)
+        # Every reconstructed value lies within half a quantization step of the
+        # original (round-to-nearest guarantee), per-row scale broadcast.
+        half_scale = (scale / 2.0)  # [R,1] broadcasts over C
+        # tiny fp slack
+        assert np.all(err <= half_scale + 1e-6), (
+            f"bits={bits} max err {err.max():.6g} exceeds half-scale "
+            f"{float(half_scale.max()):.6g}"
+        )
+        # codes are within representable range
+        qmax = (1 << bits) - 1
+        assert code.min() >= 0 and code.max() <= qmax, f"bits={bits} code range"
+
+
+def test_pack_unpack_lossless():
+    """(c) pack -> unpack is the identity for bits in {2,4,8}."""
+    rng = np.random.default_rng(2)
+    for bits in (2, 4, 8):
+        qmax = (1 << bits) - 1
+        pack = 8 // bits
+        # last dim divisible by pack
+        shape = (3, 7, 16 * pack)
+        q = rng.integers(0, qmax + 1, size=shape, dtype=np.uint8)
+        packed = pack_lowbit(q, bits)
+        assert packed.shape[-1] == shape[-1] // pack, f"bits={bits} packed shape"
+        unpacked = unpack_lowbit(packed, bits, shape[-1])
+        assert unpacked.shape == q.shape, f"bits={bits} unpacked shape"
+        assert np.array_equal(unpacked, q), f"bits={bits} pack/unpack not lossless"
+
+
+def test_varn_reduces_imbalance_and_invertible():
+    """(d) VarN reduces the imbalance metric vs a deliberately unbalanced tile
+    AND the (balanced, s_col, s_row) factoring reconstructs the input."""
+    rng = np.random.default_rng(3)
+    R, C = 64, 128  # head_dim x group, matching KVarN K-tile orientation
+
+    # Build a deliberately UNBALANCED tile: rows and columns get wildly
+    # different scales so per-row-std and per-col-std spreads are large.
+    base = rng.standard_normal((R, C))
+    row_scales = np.exp(rng.uniform(-1.5, 1.5, size=(R, 1)))
+    col_scales = np.exp(rng.uniform(-1.5, 1.5, size=(1, C)))
+    M = base * row_scales * col_scales
+
+    imb_before = float(imbalance(M))
+    balanced, s_col, s_row = variance_normalize_2d(M, iterations=16)
+    imb_after = float(imbalance(balanced))
+
+    # Reduction: balancing must lower (or at worst equal) the imbalance metric.
+    assert imb_after <= imb_before + 1e-9, (
+        f"VarN did not reduce imbalance: before={imb_before:.4f} "
+        f"after={imb_after:.4f}"
+    )
+    # For a clearly unbalanced tile we expect a STRICT, meaningful reduction.
+    assert imb_after < imb_before, (
+        f"VarN expected strict reduction: before={imb_before:.4f} "
+        f"after={imb_after:.4f}"
+    )
+
+    # Invertibility: M reconstructs from balanced * s_row * s_col.
+    M_rec = balanced * s_row * s_col
+    assert np.allclose(M_rec, M, atol=1e-8, rtol=1e-6), (
+        "VarN factoring not invertible: max abs diff "
+        f"{np.abs(M_rec - M).max():.3e}"
+    )
+
+    # Shapes match the contract (s_col [1,C], s_row [R,1]).
+    assert s_col.shape == (1, C), f"s_col shape {s_col.shape}"
+    assert s_row.shape == (R, 1), f"s_row shape {s_row.shape}"
+
+    return imb_before, imb_after
+
+
+def _run_all():
+    results = []
+    tests = [
+        ("hadamard orthonormal+symmetric", test_hadamard_orthonormal_symmetric),
+        ("RTN round-trip <= scale/2", test_rtn_round_trip_maxerr_within_half_scale),
+        ("pack/unpack lossless {2,4,8}", test_pack_unpack_lossless),
+        ("VarN reduces imbalance + invertible", test_varn_reduces_imbalance_and_invertible),
+    ]
+    extra = {}
+    for label, fn in tests:
+        try:
+            out = fn()
+            if label.startswith("VarN") and isinstance(out, tuple):
+                extra["varn"] = out
+            results.append((label, True, None))
+        except AssertionError as exc:
+            results.append((label, False, str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            results.append((label, False, f"{type(exc).__name__}: {exc}"))
+    return results, extra
+
+
+if __name__ == "__main__":
+    import sys
+
+    results, extra = _run_all()
+    print("=" * 64)
+    print("KVarN torch-free NumPy logic validation")
+    print("=" * 64)
+    n_pass = 0
+    for label, ok, msg in results:
+        tag = "PASS" if ok else "FAIL"
+        print(f"  [{tag}] {label}")
+        if not ok:
+            print(f"         -> {msg}")
+        n_pass += int(ok)
+    if "varn" in extra:
+        before, after = extra["varn"]
+        print(f"  (VarN imbalance: {before:.4f} -> {after:.4f})")
+    print("-" * 64)
+    print(f"  {n_pass}/{len(results)} checks passed")
+    print("=" * 64)
+    sys.exit(0 if n_pass == len(results) else 1)

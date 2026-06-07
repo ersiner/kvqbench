@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.DS_Store
+results/*.json
+results/*.png
+results/*.csv
+results/*.log
+results/DONE
+.venv/
+remote/id_ed25519*
+*.key
+
+# internal analysis docs (not part of the benchmark deliverable)
+DIFF_REPORT.md

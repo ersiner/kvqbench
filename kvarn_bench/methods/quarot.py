@@ -1,0 +1,97 @@
+"""kvarn_bench.methods.quarot — QuaRot / Hadamard-RTN baseline.
+
+Apply a normalized Walsh-Hadamard along head_dim (spreads per-channel outliers),
+then asymmetric RTN; store in the rotated frame and apply the inverse Hadamard
+(H is symmetric => its own inverse) after dequant. K uses per-channel RTN, V uses
+per-token RTN (matching the KIVI axis roles). Sink/residual stay fp16.
+
+Demonstrates rotation alone fixes channel/direction outliers but NOT per-token
+magnitude (the gap KVarN closes).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Tuple
+
+import torch
+
+from .. import common
+from .base import Quantizer, is_passthrough_bits
+
+
+class QuaRot(Quantizer):
+    """Hadamard rotation along head_dim, then asymmetric RTN."""
+
+    name = "quarot"
+
+    def __init__(self, k_bits=2, v_bits=2, group_size=128, sink=0, residual=0, **kw):
+        super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
+        self._H_cache: Dict[Tuple[int, str], torch.Tensor] = {}
+
+    def _H(self, D: int, device: torch.device) -> torch.Tensor:
+        key = (D, str(device))
+        H = self._H_cache.get(key)
+        if H is None:
+            H = common.hadamard_matrix(D, device=device, dtype=torch.float32)
+            self._H_cache[key] = H
+        return H
+
+    def _quant_one(self, X: torch.Tensor, bits: int, reduce_dim: int) -> Dict[str, Any]:
+        sink_s, body, res_s, n_sink, n_body, n_res = self._split(X)
+        st: Dict[str, Any] = {
+            "sink": sink_s, "residual": res_s,
+            "n_sink": n_sink, "n_body": n_body, "n_res": n_res,
+            "shape": tuple(X.shape), "dtype": X.dtype, "bits": bits,
+            "reduce_dim": reduce_dim,
+        }
+        if is_passthrough_bits(bits):
+            st["passthrough"] = body
+            st["packed"] = None
+            return st
+        if n_body == 0:
+            st["packed"] = None
+            return st
+        D = body.shape[-1]
+        H = self._H(D, body.device)
+        Xr = common.apply_hadamard(body, H)                   # rotate channels
+        code, scale, zero = common.rtn_quant_asym(Xr, bits, dim=reduce_dim)
+        st["packed"] = common.pack_lowbit(code.to(torch.uint8), bits)
+        st["numel_last"] = D
+        st["scale"] = scale.to(torch.float16)
+        st["zero"] = zero.to(torch.float16)
+        return st
+
+    def _dequant_one(self, st: Dict[str, Any]) -> torch.Tensor:
+        if "passthrough" in st:
+            return self._join(st["sink"], st["passthrough"], st["residual"])
+        if st["packed"] is None:
+            empty = st["sink"][..., :0, :]
+            return self._join(st["sink"], empty, st["residual"])
+        bits = st["bits"]
+        code = common.unpack_lowbit(st["packed"], bits, st["numel_last"]).to(torch.float32)
+        Xr_hat = common.rtn_dequant(
+            code, st["scale"].to(torch.float32), st["zero"].to(torch.float32)
+        )
+        D = st["numel_last"]
+        H = self._H(D, Xr_hat.device)
+        body_hat = common.apply_hadamard(Xr_hat, H).to(st["dtype"])  # inverse Hadamard
+        return self._join(st["sink"], body_hat, st["residual"])
+
+    def quantize(self, K: torch.Tensor, V: torch.Tensor) -> Dict[str, Any]:
+        # K per-channel (dim=-2), V per-token (dim=-1) after rotation.
+        return {
+            "K": self._quant_one(K, self.k_bits, reduce_dim=-2),
+            "V": self._quant_one(V, self.v_bits, reduce_dim=-1),
+        }
+
+    def dequantize(self, state: Dict[str, Any]) -> Tuple[torch.Tensor, torch.Tensor]:
+        return self._dequant_one(state["K"]), self._dequant_one(state["V"])
+
+    def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:
+        def _bpe(X: torch.Tensor, bits: int, reduce_dim: int) -> float:
+            D, T = X.shape[-1], X.shape[-2]
+            group = D if reduce_dim == -1 else T
+            aux = common.aux_bits(1, group, 8.0) + common.aux_bits(1, group, 16.0)
+            return bits + aux
+
+        return 0.5 * (_bpe(K, self.k_bits, -2) + _bpe(V, self.v_bits, -1))
