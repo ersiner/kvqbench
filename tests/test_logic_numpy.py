@@ -383,6 +383,97 @@ def test_nuq_roundtrip_monotonic_and_beats_uniform():
     return nuq_mse, uni_mse
 
 
+# ===========================================================================
+# (f) Output-impact metrics -- numpy ports of common.attention_kl /
+#     bias_variance_decompose / attention_weighted_mean (the roadmap's primary
+#     calibration-free, single-attention-layer additions).
+# ===========================================================================
+def _log_softmax(x, axis=-1):
+    m = np.max(x, axis=axis, keepdims=True)
+    z = x - m
+    return z - np.log(np.sum(np.exp(z), axis=axis, keepdims=True))
+
+
+def attention_kl(logits_ref, logits_q, axis=-1):
+    """Forward/reverse KL of softmax(logits_ref) vs softmax(logits_q).
+    Port of ``common.attention_kl``."""
+    lp = _log_softmax(logits_ref.astype(np.float64), axis)
+    lq = _log_softmax(logits_q.astype(np.float64), axis)
+    p, q = np.exp(lp), np.exp(lq)
+    kl_fwd = np.clip(np.sum(p * (lp - lq), axis=axis), 0.0, None)
+    kl_rev = np.clip(np.sum(q * (lq - lp), axis=axis), 0.0, None)
+    return kl_fwd, kl_rev
+
+
+def bias_variance_decompose(err, axis=None):
+    """(bias, variance, mse) with mse == bias^2 + variance. Port of
+    ``common.bias_variance_decompose``."""
+    e = err.astype(np.float64)
+    bias = e.mean(axis=axis)
+    mse = (e * e).mean(axis=axis)
+    var = np.clip(mse - bias * bias, 0.0, None)
+    return bias, var, mse
+
+
+def attention_weighted_mean(values, weights, axis=-1, eps=1e-20):
+    """sum(w*v)/sum(w) along axis. Port of ``common.attention_weighted_mean``."""
+    v, w = values.astype(np.float64), weights.astype(np.float64)
+    num = np.sum(w * v, axis=axis)
+    den = np.clip(np.sum(w, axis=axis), eps, None)
+    return num / den
+
+
+def test_attention_kl_nonneg_zero_and_asymmetric():
+    """(f1) KL >= 0, == 0 iff identical, generally asymmetric, matches the def."""
+    rng = np.random.default_rng(11)
+    lr = rng.standard_normal((4, 50))
+    lq = lr + 0.3 * rng.standard_normal((4, 50))
+    kf, kr = attention_kl(lr, lq, axis=-1)
+    assert np.all(kf >= -1e-12) and np.all(kr >= -1e-12), "KL must be >= 0"
+    # identical logits -> both KLs are exactly ~0
+    kf0, kr0 = attention_kl(lr, lr.copy(), axis=-1)
+    assert np.allclose(kf0, 0.0, atol=1e-10) and np.allclose(kr0, 0.0, atol=1e-10)
+    # a generic perturbation gives forward != reverse KL
+    assert not np.allclose(kf, kr, atol=1e-6), "fwd and rev KL unexpectedly equal"
+    # matches the direct sum p (log p - log q)
+    p = np.exp(_log_softmax(lr, -1))
+    q = np.exp(_log_softmax(lq, -1))
+    direct = np.sum(p * (np.log(p) - np.log(q)), axis=-1)
+    assert np.allclose(kf, np.clip(direct, 0.0, None), atol=1e-9), "KL != definition"
+
+
+def test_bias_variance_decompose_identity():
+    """(f2) mse == bias^2 + variance, and the two limiting cases."""
+    rng = np.random.default_rng(12)
+    err = 0.7 + 0.5 * rng.standard_normal((6, 200))  # biased AND noisy
+    bias, var, mse = bias_variance_decompose(err, axis=None)
+    assert abs(mse - (bias ** 2 + var)) < 1e-9, "mse != bias^2 + variance"
+    # constant error: zero variance, all MSE is bias^2 (biased-but-tight limit)
+    b2, v2, m2 = bias_variance_decompose(np.full((10,), -0.4), axis=None)
+    assert abs(v2) < 1e-12 and abs(m2 - b2 ** 2) < 1e-12, "constant-error case"
+    # zero-mean symmetric error: ~0 bias, all MSE is variance (unbiased-but-noisy)
+    b3, v3, m3 = bias_variance_decompose(np.array([1.0, -1.0, 2.0, -2.0]), axis=None)
+    assert abs(b3) < 1e-12 and abs(v3 - m3) < 1e-12, "zero-mean case"
+    return float(bias), float(var)
+
+
+def test_attention_weighted_mean_uniform_and_onehot():
+    """(f3) weighted mean == plain mean (uniform w), selected element (one-hot w)."""
+    rng = np.random.default_rng(13)
+    vals = rng.standard_normal((3, 8))
+    uni = np.ones((3, 8)) / 8.0
+    assert np.allclose(attention_weighted_mean(vals, uni, -1), vals.mean(axis=-1),
+                       atol=1e-12), "uniform weights != plain mean"
+    onehot = np.zeros((3, 8))
+    onehot[:, 2] = 1.0
+    assert np.allclose(attention_weighted_mean(vals, onehot, -1), vals[:, 2],
+                       atol=1e-12), "one-hot weights != selected element"
+    w = np.abs(rng.standard_normal((3, 8))) + 0.1
+    manual = np.sum(w * vals, axis=-1) / np.sum(w, axis=-1)
+    assert np.allclose(attention_weighted_mean(vals, w, -1), manual, atol=1e-12), \
+        "weighted mean != manual"
+
+
 def _run_all():
     results = []
     tests = [
@@ -392,6 +483,9 @@ def _run_all():
         ("VarN reduces imbalance + invertible", test_varn_reduces_imbalance_and_invertible),
         ("Lloyd-Max 2-bit centroids pinned", test_lloyd_max_known_centroids),
         ("NUQ monotonic + beats uniform", test_nuq_roundtrip_monotonic_and_beats_uniform),
+        ("attention-KL >=0/zero/asymmetric", test_attention_kl_nonneg_zero_and_asymmetric),
+        ("bias^2+variance == mse", test_bias_variance_decompose_identity),
+        ("attention-weighted mean limits", test_attention_weighted_mean_uniform_and_onehot),
     ]
     extra = {}
     for label, fn in tests:

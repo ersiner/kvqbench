@@ -688,6 +688,102 @@ def attention(
 
 
 # ===========================================================================
+# Output-impact-aware metrics (attention distribution / inner-product)
+#   attention_kl              KL between ref vs quantized attention weights
+#   bias_variance_decompose   mse == bias^2 + variance split of a signed error
+#   attention_weighted_mean   importance-weighted mean (weights = attention mass)
+#
+# All three are calibration-free, single-attention-layer (no full-model
+# inference) and method-agnostic: they read only the existing Quantizer
+# round-trip + the attention harness, so a method that does not "do" the thing
+# simply lands at the trivial value (itself honest signal).
+# ===========================================================================
+def attention_kl(
+    logits_ref: torch.Tensor,
+    logits_q: torch.Tensor,
+    dim: int = -1,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Forward / reverse KL between two attention distributions.
+
+    Softmaxes ``logits_ref`` and ``logits_q`` along ``dim`` into distributions
+    ``p`` (reference, fp16) and ``q`` (quantized), then returns::
+
+        kl_fwd = KL(p || q) = sum_j p_j (log p_j - log q_j)
+        kl_rev = KL(q || p) = sum_j q_j (log q_j - log p_j)
+
+    each reduced over ``dim`` (output shape == the broadcast leading dims). Both
+    are ``>= 0`` and ``0`` iff ``p == q``; in general ``kl_fwd != kl_rev``.
+
+    The caller passes logits already on the genuine attention temperature
+    (``q . K^T / sqrt(d)``) so ``p``/``q`` are the real attention weights. This is
+    the output-distribution divergence (KVarN's Fig.3) that average MAE/MSE
+    flatten -- it up-weights exactly the tail tokens where a heavy quantization
+    error reshapes which token attention lands on. Computed via ``log_softmax``
+    for numerical stability (no epsilon floor needed); a final ``clamp_min(0)``
+    only erases sub-ULP fp negativity.
+    """
+    lp = torch.log_softmax(logits_ref.to(torch.float32), dim=dim)
+    lq = torch.log_softmax(logits_q.to(torch.float32), dim=dim)
+    p = lp.exp()
+    q = lq.exp()
+    kl_fwd = (p * (lp - lq)).sum(dim=dim).clamp_min(0.0)
+    kl_rev = (q * (lq - lp)).sum(dim=dim).clamp_min(0.0)
+    return kl_fwd, kl_rev
+
+
+def bias_variance_decompose(
+    err: torch.Tensor,
+    dim: Optional[Union[int, Sequence[int]]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Decompose a signed error into ``(bias, variance, mse)`` with ``mse == bias^2 + variance``.
+
+    ``bias`` is the mean signed error, ``variance`` the POPULATION variance (mean
+    squared deviation from that mean), ``mse`` the mean squared error;
+    algebraically ``mse == bias**2 + variance`` (exact up to fp). With
+    ``dim=None`` every output is a scalar (reduce over all elements); otherwise
+    reduce over ``dim`` (keepdim=False).
+
+    Applied to the attention-logit error ``q.k_hat - q.k`` this separates an
+    UNBIASED-but-noisy estimator (``bias ~ 0``, all error is variance -- QJL /
+    randomized inner products, TurboQuant's unbiased dot product) from a
+    BIASED-but-tight one (a systematic signed shift -- asymmetric RTN,
+    scale-absorption), which a plain MSE cannot tell apart (they can share an MSE).
+    """
+    e = err.to(torch.float32)
+    if dim is None:
+        bias = e.mean()
+        mse = (e * e).mean()
+    else:
+        dims = (dim,) if isinstance(dim, int) else tuple(dim)
+        bias = e.mean(dim=dims)
+        mse = (e * e).mean(dim=dims)
+    var = (mse - bias * bias).clamp_min(0.0)
+    return bias, var, mse
+
+
+def attention_weighted_mean(
+    values: torch.Tensor,
+    weights: torch.Tensor,
+    dim: int = -1,
+    eps: float = 1e-20,
+) -> torch.Tensor:
+    """Weighted mean ``sum(weights * values) / sum(weights)`` along ``dim``.
+
+    With ``weights`` an attention distribution (non-negative, sums to 1 over
+    ``dim``) this is the importance-weighted average: weighting each token's
+    reconstruction error by the attention mass it actually receives rewards
+    methods that protect high-attention tokens (the calibration-free,
+    gradient-free stand-in for Fisher sensitivity). Reduces to the plain mean
+    when weights are uniform, and to a single element when one-hot.
+    """
+    v = values.to(torch.float32)
+    w = weights.to(torch.float32)
+    num = (w * v).sum(dim=dim)
+    den = w.sum(dim=dim).clamp_min(eps)
+    return num / den
+
+
+# ===========================================================================
 # Bit-budget accounting
 # ===========================================================================
 def aux_bits(

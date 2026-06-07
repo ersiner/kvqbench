@@ -115,14 +115,38 @@ Each lives in `kvqbench/experiments/exp{N}_*.py` and exposes
 
 | # | module                | what it measures |
 |---|-----------------------|------------------|
-| 1 | `exp1_reconstruction` | round-trip MSE vs bit-width {2,3,4,8,16}; per-token magnitude/direction (`E_M`/`E_D`) decomposition; `E_M/E_T` at error quantiles; K-vs-V error split. |
-| 2 | `exp2_accumulation`   | attention-output MAE/MSE/cosine-drift vs context length, static vs pseudo-decode regimes; signed gap series. |
+| 1 | `exp1_reconstruction` | round-trip MSE vs bit-width {2,3,4,8,16}; per-token magnitude/direction (`E_M`/`E_D`) decomposition; `E_M/E_T` at error quantiles; K-vs-V error split; **reconstruction bias** (signed magnitude shift); **codebook-generalization gap** + **group-size sensitivity**. |
+| 2 | `exp2_accumulation`   | attention-output MAE/MSE/cosine-drift vs context length, static vs pseudo-decode regimes; signed gap series + accumulation slope; **attention-distribution KL** (fwd + rev); **inner-product bias/variance**; **attention-weighted reconstruction error**. |
 | 3 | `exp3_outliers`       | per-token magnitude-diff density; `‖K_dq‖` vs `‖K‖` joint-density off-diagonal mass; `E_M/E_T` at top quantiles; per-channel incoherence pre/post Hadamard. |
 | 4 | `exp4_throughput`     | quantize / dequant latency; bits/element (nominal + effective) + peak memory; compression vs fp16. |
 
 > exp3 is presently a **KVarN-component ablation** (KIVI vs Hadamard-only vs
 > VarN-only vs full KVarN) and is reported as diagnostics only; it joins the
 > symmetric per-method leaderboard once it sweeps all methods.
+
+### Output-impact-aware metrics
+
+Layered on top of the raw experiments (and ranked the same neutral way) is a set
+of **calibration-free, single-attention-layer** metrics that move from *raw
+reconstruction* toward *does the error matter* — still tensor-level (no full-model
+inference), still computed identically for every method through the `Quantizer`
+round-trip (a method that doesn't "do" the thing lands at the trivial value). See
+[`docs/ROADMAP.md`](docs/ROADMAP.md) for the full item→key map.
+
+- **Attention-distribution KL** — `KL(softmax(q·Kᵀ/√d) ‖ softmax(q·K̂ᵀ/√d))` and
+  its reverse: how much quantization reshapes *which tokens attention lands on*.
+  Up-weights the tail errors average MAE/MSE flatten.
+- **Inner-product bias + variance** — splits the logit error `q·k̂ − q·k` into
+  `bias² + variance`, separating *unbiased-but-noisy* (QJL/TurboQuant) from
+  *biased-but-tight* (asymmetric RTN, KVarN scale-absorption) — identical under a
+  plain MSE.
+- **Attention-weighted reconstruction error** — weights each token's K error by
+  the attention mass it actually receives (a calibration-free stand-in for Fisher
+  sensitivity); rewards methods that protect high-attention tokens.
+- **Reconstruction bias**, **accumulation slope** `d(error)/d(context)`,
+  **codebook-generalization gap** (in-sample vs cross-batch transfer; ~0 for
+  purely local-per-group methods, positive for data-fit codebooks /
+  token-global statistics), and a **group-size sensitivity** sweep.
 
 ### How results are reported
 
@@ -135,9 +159,11 @@ paper threshold is applied.
 
 Alongside the rankings, the harness reports method-agnostic **data-quality**
 flags (`summary.json["data_quality"]`): fp16 round-trips to MSE == 0, every
-method is exact at 16-bit, reconstruction MSE is monotonic in bit-width, and the
-fp16 control accumulates ~0 error. These are sanity checks on the *measurement*,
-never a verdict on a method.
+method is exact at 16-bit, reconstruction MSE is monotonic in bit-width, the fp16
+control accumulates ~0 error (and ~0 attention-distribution KL), and a purely
+local-per-group method shows a byte-zero codebook-generalization gap (a neutrality
+sanity check on the new transfer-test metric). These are sanity checks on the
+*measurement*, never a verdict on a method.
 
 ### Budget-aware comparison + multi-seed CI
 
@@ -162,11 +188,16 @@ python multi_seed_runner.py --n-seeds 5 --experiments 1,2 --out results/
 ## What is NOT covered (and why)
 
 End-to-end accuracy on MATH500 / AIME24 / HumanEval / IFEval / Line-Retrieval /
-NiaH, plus output-distribution KL-divergence, is **not isolatable** at the tensor
+NiaH, plus the **end-to-end output-distribution KL** (over the model's vocabulary,
+across all layers and the full generation), is **not isolatable** at the tensor
 level. It needs full autoregressive generation with the quantizer wired into a
 model's attention KV path (vLLM backend), multiple models, and ~50 GPU-days. It is
 intentionally omitted; the tensor-level suite here measures the *mechanism*
 (reconstruction, outliers, accumulation, cost) that those tables depend on.
+
+What *is* now isolated — a **single-attention-layer** attention-distribution KL
+(`exp2`'s `attn_kl`), the tensor-level bridge toward that end-to-end KL — measures
+how quantization reshapes one layer's attention weights without running the model.
 
 ---
 

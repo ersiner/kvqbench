@@ -326,25 +326,78 @@ def _drift_at(
       logit_mse           : ``mean(|q.K^T - q.Kq^T|^2)`` — the pure K-driven score
                             perturbation (SPEC diagnostic; cleanest accumulation
                             signal, no V confound).
+
+    Output-impact-aware additions (all calibration-free, single-attention-layer;
+    a method that doesn't "do" the thing lands at the trivial value):
+
+      attn_kl / attn_kl_rev : KL(a_ref ‖ a_q) and the reverse, between the genuine
+                            attention weights softmax(q.K^T/sqrt d). Up-weights the
+                            tail tokens average MAE/MSE flatten (KVarN's Fig.3).
+      logit_bias / logit_var: bias^2 + variance split of the signed logit error
+                            q.k_hat - q.k (``logit_mse == logit_bias^2 + logit_var``),
+                            and ``logit_bias_frac`` = the systematic-bias share of
+                            that MSE (nan at ~0 error so fp16 is excluded). Tests
+                            TurboQuant/QJL unbiasedness vs biased-but-tight RTN.
+      attn_wht_recon_k      : per-token K reconstruction error weighted by the
+                            token's true attention mass, and ``attn_wht_recon_ratio``
+                            = weighted/plain (<1 ⇒ error avoids high-attention
+                            tokens; nan at ~0 error). The Fisher-sensitivity stand-in.
     """
     Kr32 = K_ref.to(torch.float32)
+    Kc32 = K_cache.to(torch.float32)
     a_ref = common.attention(q_t, K_ref, V_ref)       # [Hkv,D]
     a_q = common.attention(q_t, K_cache, V_cache)      # full quant
     a_konly = common.attention(q_t, K_cache, V_ref)    # K quant, V fp16
     diff = a_q.to(torch.float32) - a_ref.to(torch.float32)
     diff_k = a_konly.to(torch.float32) - a_ref.to(torch.float32)
+
+    D = Kr32.shape[-1]
+    inv_sqrt = 1.0 / math.sqrt(D)
     qf = q_t.to(torch.float32).unsqueeze(1)            # [Hkv,1,D]
-    lref = (qf @ Kr32.transpose(-1, -2)).squeeze(1)
-    lq = (qf @ K_cache.to(torch.float32).transpose(-1, -2)).squeeze(1)
+    lref = (qf @ Kr32.transpose(-1, -2)).squeeze(1)    # [Hkv,t] raw q.K^T
+    lq = (qf @ Kc32.transpose(-1, -2)).squeeze(1)
+
+    # attention-distribution KL: logits on the genuine attention temperature so
+    # softmax gives the real attention weights the divergence is measured between.
+    kl_fwd, kl_rev = common.attention_kl(lref * inv_sqrt, lq * inv_sqrt, dim=-1)  # [Hkv]
+
+    # inner-product (logit) bias/variance: mse == bias^2 + variance.
+    err = lq - lref                                    # [Hkv,t] signed logit error
+    bias, var, lmse = common.bias_variance_decompose(err, dim=None)  # scalars
+    lmse_f = float(lmse.item())
+    bias_f = float(bias.item())
+    # systematic-bias share of the logit MSE; None (-> JSON null, dropped from any
+    # ranking) at ~0 error so the lossless fp16 reference can't win degenerately.
+    bias_frac = (bias_f * bias_f / lmse_f) if lmse_f > 1e-20 else None
+
+    # attention-weighted K reconstruction error (importance = true attention mass).
+    a_w = torch.softmax(lref * inv_sqrt, dim=-1)       # [Hkv,t] true attention dist
+    per_tok_recon = ((Kr32 - Kc32) ** 2).sum(dim=-1)   # [Hkv,t] per-token K E_T
+    wht_m = float(common.attention_weighted_mean(per_tok_recon, a_w, dim=-1).mean().item())
+    plain_m = float(per_tok_recon.mean(dim=-1).mean().item())
+    ratio = (wht_m / plain_m) if plain_m > 1e-20 else None
+
     return {
         "mae": float(diff.abs().mean().item()),
         "mae_konly": float(diff_k.abs().mean().item()),
-        "logit_mse": float(((lref - lq) ** 2).mean().item()),
+        "logit_mse": lmse_f,
+        "attn_kl": float(kl_fwd.mean().item()),
+        "attn_kl_rev": float(kl_rev.mean().item()),
+        "logit_bias": bias_f,
+        "logit_var": float(var.item()),
+        "logit_bias_frac": bias_frac,
+        "attn_wht_recon_k": wht_m,
+        "attn_wht_recon_ratio": ratio,
     }
 
 
 def _curve_dict() -> Dict[str, List[float]]:
-    return {"mae": [], "mae_konly": [], "logit_mse": []}
+    return {
+        "mae": [], "mae_konly": [], "logit_mse": [],
+        "attn_kl": [], "attn_kl_rev": [],
+        "logit_bias": [], "logit_var": [], "logit_bias_frac": [],
+        "attn_wht_recon_k": [], "attn_wht_recon_ratio": [],
+    }
 
 
 def _static_curve(
@@ -399,13 +452,25 @@ def _accumulated_curve(
 
 
 def _avg_curves(curve_list: List[Dict[str, List[float]]]) -> Dict[str, List[float]]:
-    """Average a list of {metric: [..steps..]} dicts elementwise over seeds."""
+    """Average a list of {metric: [..steps..]} dicts elementwise over seeds.
+
+    Missing-value robust: a metric is ``None`` at steps where it is undefined
+    (the bias-fraction / attention-weighted ratio at ~0 error, e.g. fp16), so
+    each step averages only the present seed values (``None`` iff every seed is
+    ``None``). For the always-present curves this is byte-identical to a plain mean.
+    """
     keys = curve_list[0].keys()
-    n = len(curve_list)
-    out: Dict[str, List[float]] = {}
+    out: Dict[str, List[Optional[float]]] = {}
     for k in keys:
         L = len(curve_list[0][k])
-        out[k] = [sum(c[k][i] for c in curve_list) / n for i in range(L)]
+        row: List[Optional[float]] = []
+        for i in range(L):
+            present = [
+                c[k][i] for c in curve_list
+                if c[k][i] is not None and c[k][i] == c[k][i]  # drop None and nan
+            ]
+            row.append(sum(present) / len(present) if present else None)
+        out[k] = row
     return out
 
 
@@ -573,7 +638,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     # absolute attention-output error each method adds over the unquantized cache
     # -- a method-symmetric baseline. Tracked on the attention-output MAE plus the
     # K-driven signals (mae_konly, logit_mse).
-    gap_metrics = ("mae", "mae_konly", "logit_mse")
+    gap_metrics = ("mae", "mae_konly", "logit_mse", "attn_kl", "attn_kl_rev")
     gaps: Dict[str, Dict[str, Any]] = {}
     xsteps = [float(s) for s in steps]
     have_fp16 = "fp16" in methods
@@ -604,10 +669,14 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
 
     # ---- data-quality: fp16 control accumulates ~0 (method-agnostic) ----
     fp16_zero: Optional[bool] = None
+    fp16_kl_zero: Optional[bool] = None
     if "fp16" in methods and bits_list:
         bmin = str(min(bits_list))
         fp16_curve = results[bmin]["fp16"]["accumulated"]["mae"]
         fp16_zero = bool(max(abs(x) for x in fp16_curve) < 1e-4)
+        # the lossless reference must also have ~0 attention-distribution drift.
+        fp16_kl = results[bmin]["fp16"]["accumulated"]["attn_kl"]
+        fp16_kl_zero = bool(max(abs(x) for x in fp16_kl) < 1e-4)
 
     return {
         "experiment": "exp2_accumulation",
@@ -633,7 +702,10 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         "eval_steps": steps,
         "curves": results,
         "gap_to_fp16": gaps,
-        "data_quality": {"fp16_accumulated_mae_zero": fp16_zero},
+        "data_quality": {
+            "fp16_accumulated_mae_zero": fp16_zero,
+            "fp16_accumulated_attn_kl_zero": fp16_kl_zero,
+        },
     }
 
 

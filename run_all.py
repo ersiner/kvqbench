@@ -360,7 +360,9 @@ def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
 
     # exp1 -- reconstruction MSE per bit-width (lower is better). 16-bit is the
-    # lossless reference (trivially ~0) and is omitted.
+    # lossless reference (trivially ~0) and is omitted. Plus the new output-impact
+    # additions: |magnitude reconstruction bias| (unbiasedness), the
+    # codebook-generalization gap, and the group-size sensitivity (all lower-better).
     r1 = results.get("exp1")
     if isinstance(r1, dict) and not r1.get("error"):
         grid = _safe(r1, "synthetic", "grid", default={})
@@ -369,36 +371,102 @@ def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         for b in bits:
             if not isinstance(b, int) or b >= 16:
                 continue
-            vals: Dict[str, float] = {}
+            cmse: Dict[str, float] = {}
+            kbias: Dict[str, float] = {}
             for label, cells in (grid.items() if isinstance(grid, dict) else []):
                 if not isinstance(cells, dict):
                     continue
                 cell = cells.get(f"b{b}")
-                if isinstance(cell, dict) and "skipped" not in cell:
-                    cm = cell.get("combined_mse")
-                    if isinstance(cm, (int, float)):
-                        vals[label] = cm
+                if not isinstance(cell, dict) or "skipped" in cell:
+                    continue
+                cm = cell.get("combined_mse")
+                if isinstance(cm, (int, float)):
+                    cmse[label] = cm
+                nb = _safe(cell, "K", "mean_signed_norm_error")
+                if isinstance(nb, (int, float)) and not isinstance(nb, bool):
+                    kbias[label] = abs(nb)
+            if cmse:
+                exp1[f"combined_mse@b{b}"] = {"higher_is_better": False, "values": cmse}
+            if kbias:
+                exp1[f"abs_norm_bias_K@b{b}"] = {"higher_is_better": False, "values": kbias}
+        # codebook-generalization gap (single representative bit-width).
+        gblk = _safe(r1, "generalization", "codebook_gap", default={})
+        if isinstance(gblk, dict):
+            gbits = _safe(r1, "generalization", "bits", default=2)
+            vals = {lbl: c["rel_gap"] for lbl, c in gblk.items()
+                    if isinstance(c, dict) and isinstance(c.get("rel_gap"), (int, float))}
             if vals:
-                exp1[f"combined_mse@b{b}"] = {"higher_is_better": False, "values": vals}
+                exp1[f"codebook_generalization_gap@b{gbits}"] = {
+                    "higher_is_better": False, "values": vals}
+        # group-size sensitivity (deduped to one entry per registry method).
+        sblk = _safe(r1, "group_sensitivity", "by_method", default={})
+        if isinstance(sblk, dict):
+            sbits = _safe(r1, "group_sensitivity", "bits", default=2)
+            vals = {nm: c["cv"] for nm, c in sblk.items()
+                    if isinstance(c, dict) and isinstance(c.get("cv"), (int, float))}
+            if vals:
+                exp1[f"group_size_sensitivity@b{sbits}"] = {
+                    "higher_is_better": False, "values": vals}
         if exp1:
             out["exp1"] = exp1
 
-    # exp2 -- accumulated attention-output MAE @ last step per bit-width (lower).
+    # exp2 -- accumulated attention drift @ last step per bit-width (lower better):
+    # the original MAE plus the output-impact additions (attention-distribution KL,
+    # |inner-product bias|, bias fraction, attention-weighted recon focus ratio),
+    # and the accumulation SLOPES d(error)/d(context) from the signed gap vs fp16.
     r2 = results.get("exp2")
     if isinstance(r2, dict) and not r2.get("error"):
         curves = r2.get("curves", {})
+        gaps = r2.get("gap_to_fp16", {})
         exp2: Dict[str, Any] = {}
+
+        def _last(seq: Any) -> Any:
+            return seq[-1] if isinstance(seq, list) and seq else None
+
+        def _isnum(v: Any) -> bool:
+            return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+
+        # (accumulated-curve key, leaderboard prefix, optional value transform).
+        # Every output-impact metric _drift_at computes is surfaced: both KL
+        # directions, the full bias+variance split (|bias|, variance, bias share),
+        # and the attention-weighted recon error (absolute AND focus ratio).
+        acc_specs = (
+            ("mae", "accumulated_mae_last", None),
+            ("attn_kl", "attn_kl_last", None),
+            ("attn_kl_rev", "attn_kl_rev_last", None),
+            ("logit_bias", "abs_logit_bias_last", abs),
+            ("logit_var", "logit_var_last", None),
+            ("logit_bias_frac", "logit_bias_frac_last", None),
+            ("attn_wht_recon_k", "attn_wht_recon_k_last", None),
+            ("attn_wht_recon_ratio", "attn_wht_recon_ratio_last", None),
+        )
         if isinstance(curves, dict):
             for bkey, methods in curves.items():
                 if not isinstance(methods, dict):
                     continue
-                vals = {}
-                for m, regimes in methods.items():
-                    acc = _safe(regimes, "accumulated", "mae", default=[])
-                    if acc:
-                        vals[m] = acc[-1]
-                if vals:
-                    exp2[f"accumulated_mae_last@b{bkey}"] = {"higher_is_better": False, "values": vals}
+                for ckey, prefix, fn in acc_specs:
+                    vals = {}
+                    for m, regimes in methods.items():
+                        v = _last(_safe(regimes, "accumulated", ckey, default=[]))
+                        if _isnum(v):
+                            vals[m] = fn(v) if fn else v
+                    if vals:
+                        exp2[f"{prefix}@b{bkey}"] = {"higher_is_better": False, "values": vals}
+        # accumulation slope (added error per token of context) from gap vs fp16.
+        if isinstance(gaps, dict):
+            for bkey, methods in gaps.items():
+                if not isinstance(methods, dict):
+                    continue
+                for gkey, prefix in (("logit_mse", "logit_mse_slope"),
+                                     ("attn_kl", "attn_kl_slope"),
+                                     ("attn_kl_rev", "attn_kl_rev_slope")):
+                    vals = {}
+                    for m, per_metric in methods.items():
+                        sl = _safe(per_metric, gkey, "slope")
+                        if _isnum(sl):
+                            vals[m] = sl
+                    if vals:
+                        exp2[f"{prefix}@b{bkey}"] = {"higher_is_better": False, "values": vals}
         if exp2:
             out["exp2"] = exp2
 

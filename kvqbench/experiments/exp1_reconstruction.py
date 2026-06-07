@@ -126,11 +126,23 @@ def _per_tensor_metrics(ref: torch.Tensor, approx: torch.Tensor) -> Dict[str, An
     sumEM = float(E_M.sum().item())
     sumET = float(E_T.sum().item())
 
+    # Reconstruction bias: the systematic signed shift a plain MSE hides. The
+    # elementwise mean signed error, and -- more telling for KV quant -- the
+    # per-token MAGNITUDE bias mean(||approx|| - ||ref||): negative => systematic
+    # shrinkage (scale-absorption / clipping under-shoot), tested against
+    # TurboQuant unbiasedness and KVarN scale-absorption.
+    nr = torch.linalg.vector_norm(r, dim=-1)              # [B,Hkv,Tbody]
+    na = torch.linalg.vector_norm(a, dim=-1)
+    mean_signed_error = float((a - r).mean().item())
+    mean_signed_norm_error = float((na - nr).mean().item())
+
     return {
         "mse": m,
         "rel_l2_per_token_mean": float(rl2_token.mean().item()),
         "E_M_sum": sumEM,
         "E_T_sum": sumET,
+        "mean_signed_error": mean_signed_error,
+        "mean_signed_norm_error": mean_signed_norm_error,
         # E_M/E_T fraction at top error quantiles, keyed by percent string.
         "em_fraction_at_quantiles": {f"{q*100:g}%": em_frac[q] for q in QUANTILES},
     }
@@ -350,6 +362,161 @@ def _summarize(grid: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Secondary output-impact analyses (codebook generalization + group sensitivity)
+#   Both are metric-layer additions over the SAME Quantizer round trip and the
+#   SAME synthetic draws -- no per-method code, no `if method ==` branches. A
+#   method that doesn't "do" the thing lands at the trivial value (~0), which is
+#   itself honest neutral signal.
+# ---------------------------------------------------------------------------
+_EXTRA_BITS_DEFAULT = 2
+_GROUP_SIZES: Tuple[int, ...] = (32, 64, 128, 256)
+
+
+def _combined_mse(
+    K: torch.Tensor, K_hat: torch.Tensor, V: torch.Tensor, V_hat: torch.Tensor
+) -> float:
+    """Combined K+V elementwise MSE over the full tensors (fp32)."""
+    return float(
+        common.mse(
+            torch.cat([K.reshape(-1), V.reshape(-1)]),
+            torch.cat([K_hat.reshape(-1), V_hat.reshape(-1)]),
+        ).item()
+    )
+
+
+def _codebook_generalization_gap(
+    rows: Tuple[Tuple[str, str, Dict[str, Any]], ...],
+    draws: List[Tuple[torch.Tensor, torch.Tensor]],
+    foreign: Tuple[torch.Tensor, torch.Tensor],
+    bits: int,
+    sink: int,
+    residual: int,
+) -> Dict[str, Any]:
+    """In-sample vs cross-batch reconstruction delta — data-fit-parameter overfit.
+
+    Neutral transfer test (no per-method code). For each test draw ``B`` and one
+    independent ``foreign`` draw ``A`` (same generator + shape):
+
+      in_sample = combined MSE of ``quantize_dequantize(B)`` on ``B`` — every
+                  data-fit parameter is set on B itself;
+      cross     = quantize_dequantize(concat[A, B] along the TOKEN axis), measured
+                  on the B half only. Any TENSOR-GLOBAL fit (a shared NUQ codebook,
+                  a per-channel scale reduced over tokens) is now estimated on
+                  A∪B (half foreign); the per-token / per-group-LOCAL parameters
+                  for B's tokens are unchanged because A's length is a multiple of
+                  the group, so B's groups stay byte-aligned.
+
+    ``rel_gap = (cross - in_sample) / in_sample`` is the generalization gap: ~0
+    for methods whose every parameter is local per group (RTN-token, KIVI, QuaRot,
+    KVarN), positive for methods carrying a data-fit codebook OR a token-global
+    statistic (KVQuant-NUQ, RTN-channel). Lower = more robust; a ~0 value is
+    honest neutral signal, not a penalty. Synthetic-only (uses the shared
+    generator's notion of an independent same-distribution draw).
+    """
+    A_K, A_V = foreign
+    T_A = A_K.shape[-2]
+    out: Dict[str, Any] = {}
+    for name, label, extra in rows:
+        per_pair: List[Tuple[float, float]] = []
+        skip: Optional[str] = None
+        for (B_K, B_V) in draws:
+            cfg = dict(extra)
+            cfg.setdefault("group_size", 128)
+            cfg.update(k_bits=bits, v_bits=bits, sink=sink, residual=residual)
+            try:
+                B_hat = build(name, **cfg).quantize_dequantize(B_K, B_V)
+                in_mse = _combined_mse(B_K, B_hat[0], B_V, B_hat[1])
+                K_cat = torch.cat([A_K, B_K], dim=-2)
+                V_cat = torch.cat([A_V, B_V], dim=-2)
+                K_hc, V_hc = build(name, **cfg).quantize_dequantize(K_cat, V_cat)
+                cross_mse = _combined_mse(
+                    B_K, K_hc[..., T_A:, :], B_V, V_hc[..., T_A:, :]
+                )
+            except (ValueError, RuntimeError) as exc:
+                skip = f"{type(exc).__name__}: {exc}"
+                break
+            per_pair.append((in_mse, cross_mse))
+        if skip is not None:
+            out[label] = {"skipped": skip}
+            continue
+        if not per_pair:
+            continue
+        in_mean = sum(p[0] for p in per_pair) / len(per_pair)
+        cross_mean = sum(p[1] for p in per_pair) / len(per_pair)
+        gap = cross_mean - in_mean
+        out[label] = {
+            "in_sample_mse": in_mean,
+            "cross_batch_mse": cross_mean,
+            "gap": gap,
+            "rel_gap": gap / max(in_mean, 1e-30),
+            "n_pairs": len(per_pair),
+        }
+    return out
+
+
+def _group_size_sensitivity(
+    rows: Tuple[Tuple[str, str, Dict[str, Any]], ...],
+    draws: List[Tuple[torch.Tensor, torch.Tensor]],
+    bits: int,
+    sink: int,
+    residual: int,
+    group_sizes: Tuple[int, ...] = _GROUP_SIZES,
+) -> Dict[str, Any]:
+    """Reconstruction-MSE sensitivity to the quantization group size, per method.
+
+    Generalizes KIVI's group-size ablation to every grouped method (no per-method
+    code): re-run the K/V round trip at each feasible group size and report the
+    combined-MSE curve plus its coefficient of variation ``cv = std/mean``.
+    Methods with no token-axis grouping (fp16, per-tensor / per-token RTN,
+    per-channel/per-token KVQuant) are group-invariant -> cv ~ 0; token-grouped
+    methods (KIVI/KVarN/...) move with the knob. Lower cv = more robust.
+
+    The curated rows are deduped to one entry per registry method (the swept
+    variable IS the group size, so KIVI's g32/g128 rows collapse) and each row's
+    own ``group_size`` is dropped from the ctor kwargs before the sweep.
+    """
+    seen: set = set()
+    urows: List[Tuple[str, Dict[str, Any]]] = []
+    for name, _label, extra in rows:
+        if name in seen:
+            continue
+        seen.add(name)
+        urows.append((name, {k: v for k, v in extra.items() if k != "group_size"}))
+
+    out: Dict[str, Any] = {}
+    for name, extra in urows:
+        curve: Dict[str, float] = {}
+        for g in group_sizes:
+            mses: List[float] = []
+            feasible = True
+            for (K, V) in draws:
+                T = K.shape[-2]
+                body = T - sink - residual
+                if body <= 0 or body % g != 0:
+                    feasible = False
+                    break
+                cfg = dict(extra)
+                cfg.update(group_size=g, k_bits=bits, v_bits=bits,
+                           sink=sink, residual=residual)
+                try:
+                    K_hat, V_hat = build(name, **cfg).quantize_dequantize(K, V)
+                except (ValueError, RuntimeError):
+                    feasible = False
+                    break
+                mses.append(_combined_mse(K, K_hat, V, V_hat))
+            if feasible and mses:
+                curve[str(g)] = sum(mses) / len(mses)
+        cv: Optional[float] = None
+        if len(curve) >= 2:
+            vals = list(curve.values())
+            mean = sum(vals) / len(vals)
+            var = sum((v - mean) ** 2 for v in vals) / len(vals)
+            cv = (var ** 0.5) / mean if mean > 1e-30 else 0.0
+        out[name] = {"mse_by_group_size": curve, "cv": cv}
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
@@ -431,6 +598,40 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         "synthetic": {"grid": syn_grid, "summary": syn_summary},
     }
 
+    # -- secondary output-impact analyses (synthetic; metric-layer, neutral) --
+    # Codebook-generalization gap + group-size sensitivity, at one representative
+    # bit-width. Both reuse the existing draws; the gap also draws ONE independent
+    # foreign batch from the same generator (so it works even at n_seeds=1, e.g.
+    # the multi-seed runner). Bounded to <=`extra_metric_max_draws` test draws.
+    extra_bits = int(_get(args, "extra_metric_bits", _EXTRA_BITS_DEFAULT))
+    extra_max_draws = int(_get(args, "extra_metric_max_draws", 4))
+    cfg["extra_metric_bits"] = extra_bits
+    cfg["extra_metric_max_draws"] = extra_max_draws
+    gap_draws = draws[: max(1, min(extra_max_draws, len(draws)))]
+    foreign = data.make_synthetic_kv(
+        B=B, Hkv=Hkv, T=T, D=D, seed=base_seed + 9973, device=dev, dtype=dtype
+    )
+    codebook_gap = _codebook_generalization_gap(
+        rows, gap_draws, foreign, extra_bits, sink, residual
+    )
+    group_sens = _group_size_sensitivity(
+        rows, gap_draws, extra_bits, sink, residual, _GROUP_SIZES
+    )
+    out["generalization"] = {
+        "bits": extra_bits,
+        "description": "in-sample vs cross-batch (token-axis concat) reconstruction "
+                       "delta; ~0 for purely local-per-group methods, positive for "
+                       "data-fit codebooks / token-global statistics.",
+        "codebook_gap": codebook_gap,
+    }
+    out["group_sensitivity"] = {
+        "bits": extra_bits,
+        "group_sizes": list(_GROUP_SIZES),
+        "description": "reconstruction-MSE coefficient of variation across group "
+                       "sizes; ~0 for group-invariant methods.",
+        "by_method": group_sens,
+    }
+
     # -- optional real K/V pass --------------------------------------------
     if bool(_get(args, "real", False)):
         real_model = _get(args, "real_model", "Qwen/Qwen3-4B")
@@ -465,9 +666,19 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     # -- method-agnostic data-quality flags (not a per-method verdict) ------
     fp16_rt = syn_summary.get("fp16_roundtrip_zero", {})
     fp16_mse = fp16_rt.get("fp16_mse")
+    # Neutrality sanity for the codebook gap: a purely local-per-group method
+    # (rtn_token, per-token scale) CANNOT depend on the foreign batch, so its
+    # cross-batch reconstruction must be byte-identical -> rel_gap ~ 0.
+    rtn_gap = codebook_gap.get("rtn_token", {})
+    local_gap_zero = (
+        bool(abs(rtn_gap["rel_gap"]) < 1e-6)
+        if isinstance(rtn_gap, dict) and "rel_gap" in rtn_gap
+        else None
+    )
     out["data_quality"] = {
         "mse_monotonic_all": bool(syn_summary.get("mse_monotonic_all")),
         "fp16_identity_zero": bool(fp16_mse is not None and fp16_mse <= 1e-6),
         "all_methods_b16_zero": bool(fp16_rt.get("all_methods_b16_zero")),
+        "local_method_codebook_gap_zero": local_gap_zero,
     }
     return out
