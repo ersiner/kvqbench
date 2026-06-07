@@ -70,23 +70,11 @@ import torch
 from .. import common, data
 from ..methods import REGISTRY, build
 from ..methods.base import state_tensor_bytes
-
-
-# ===========================================================================
-# arg access helpers (tolerate Namespace, dict, or None)
-# ===========================================================================
-def _get(args: Any, key: str, default: Any) -> Any:
-    if args is None:
-        return default
-    if isinstance(args, dict):
-        return args.get(key, default)
-    return getattr(args, key, default)
-
-
-def _resolve_device(device: Any) -> torch.device:
-    if device is not None:
-        return torch.device(device)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+from ._runtime import (
+    get_arg as _get,
+    resolve_device as _resolve_device,
+    seed_everything as _seed_everything,
+)
 
 
 # ===========================================================================
@@ -929,7 +917,7 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
     seed = int(_get(args, "seed", 0))
     use_real = bool(_get(args, "real", False))
 
-    torch.manual_seed(seed)
+    _seed_everything(seed)
 
     D = int(_get(args, "head_dim", 128))
     group_size = int(_get(args, "group_size", 128))

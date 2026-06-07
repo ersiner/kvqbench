@@ -70,37 +70,17 @@ import torch
 
 from .. import common, data
 from ..methods import build
+from ._runtime import (
+    get_arg as _get,
+    resolve_device as _resolve_device,
+    seed_everything as _seed_everything,
+)
 
 
 # Methods exercised in this experiment. fp16 is the (=0) control; kivi is the
 # baseline the signed gap is measured against; kvquant is optional.
 _DEFAULT_METHODS = ["fp16", "rtn_token", "kivi", "quarot", "kvarn"]
 _DEFAULT_BITS = [2, 3, 4]
-
-
-# ---------------------------------------------------------------------------
-# args helpers
-# ---------------------------------------------------------------------------
-def _get(args: Any, key: str, default: Any) -> Any:
-    """Read ``key`` from an argparse.Namespace OR a plain dict, else default."""
-    if args is None:
-        return default
-    if isinstance(args, dict):
-        return args.get(key, default)
-    return getattr(args, key, default)
-
-
-def _resolve_device(device: Optional[Any]) -> torch.device:
-    if device is not None:
-        return torch.device(device)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-def _seed_everything(seed: int) -> None:
-    """Seed all RNGs explicitly (no wall-clock, no unseeded RNG)."""
-    torch.manual_seed(int(seed))
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(int(seed))
 
 
 def _log_eval_steps(

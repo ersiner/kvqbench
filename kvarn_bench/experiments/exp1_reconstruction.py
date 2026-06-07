@@ -46,6 +46,11 @@ import torch
 
 from .. import common, data
 from ..methods import build
+from ._runtime import (
+    get_arg as _get,
+    resolve_device as _resolve_device,
+    seed_everything as _seed_everything,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -71,31 +76,6 @@ METHOD_ROWS: Tuple[Tuple[str, str, Dict[str, Any]], ...] = (
 # Paper reference numbers the SPEC asks us to compare against.
 _REF_KIVI_2BIT_MSE = 0.6650
 _REF_TOP5_K_MAG_FRACTION = 0.98  # ">98% of top-5% errors are magnitude / lie in K"
-
-
-# ---------------------------------------------------------------------------
-# Small arg shim so the module works whether `args` is a namespace, a dict, or
-# None. Keeps `run(args, device)` ergonomic for the harness.
-# ---------------------------------------------------------------------------
-def _get(args: Any, key: str, default: Any) -> Any:
-    if args is None:
-        return default
-    if isinstance(args, dict):
-        return args.get(key, default)
-    return getattr(args, key, default)
-
-
-def _resolve_device(device: Optional[Any]) -> torch.device:
-    if device is not None:
-        return torch.device(device)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-def _seed_everything(seed: int) -> None:
-    """Seed all RNGs explicitly (no wall-clock, no unseeded RNG)."""
-    torch.manual_seed(int(seed))
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(int(seed))
 
 
 def _trim_body_to_multiple(

@@ -39,23 +39,17 @@ import torch
 
 from .. import common, data
 from ..methods import build
+from ._runtime import (
+    get_arg as _get,
+    resolve_device as _resolve_device,
+    seed_everything as _seed_everything,
+)
 
 # Ablation variants, in report order (resolved to quantizers by _build_variant).
 _VARIANTS: List[str] = ["kivi", "hadamard-only", "varn-only", "kvarn-full"]
 
 # Top quantiles for the E_M/E_T decomposition (SPEC: 0.1, 1, 5, 10, 50 %).
 _QUANTILES: Tuple[float, ...] = (0.001, 0.01, 0.05, 0.10, 0.50)
-
-
-# ---------------------------------------------------------------------------
-# args helpers (accept argparse.Namespace, dict, or anything attribute-like)
-# ---------------------------------------------------------------------------
-def _get(args: Any, key: str, default: Any) -> Any:
-    if args is None:
-        return default
-    if isinstance(args, dict):
-        return args.get(key, default)
-    return getattr(args, key, default)
 
 
 def _build_variant(
@@ -307,13 +301,11 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         D = int(_get(args, "D", 128))
         n_seeds = int(_get(args, "n_seeds", 8))
 
-    dev = torch.device(device) if device is not None else (
-        torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    )
+    dev = _resolve_device(device)
     dtype = torch.float16
 
     # global seeding (numpy not used; torch RNG + per-source generators in data.py)
-    torch.manual_seed(seed)
+    _seed_everything(seed)
 
     # ----------------------------------------------------------------- data --
     notes: List[str] = []
