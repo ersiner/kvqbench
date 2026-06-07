@@ -120,6 +120,15 @@ section "Full run (synthetic) — experiments ${EXPERIMENTS}"
 ${PY} run_all.py --experiments "${EXPERIMENTS}" --seed "${SEED}" --out results/ --plots
 
 # ---------------------------------------------------------------------------
+# 4b) multi-seed mean+/-CI leaderboard for the quality metrics (exp1,2).
+#     Non-fatal: a failure here must not block the real-KV stage.
+# ---------------------------------------------------------------------------
+section "Multi-seed CI (exp1,2 over ${QBENCH_NSEEDS:-5} seeds)"
+${PY} multi_seed_runner.py --n-seeds "${QBENCH_NSEEDS:-5}" --experiments 1,2 --out results/ \
+  && echo "Multi-seed CI PASSED." \
+  || echo "WARN: multi_seed_runner failed (CI leaderboard skipped)."
+
+# ---------------------------------------------------------------------------
 # 5) real-KV run (optional; never fatal)
 # ---------------------------------------------------------------------------
 if [[ "${QBENCH_NO_REAL:-0}" == "1" ]]; then

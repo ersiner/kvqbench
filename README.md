@@ -113,6 +113,24 @@ method is exact at 16-bit, reconstruction MSE is monotonic in bit-width, and the
 fp16 control accumulates ~0 error. These are sanity checks on the *measurement*,
 never a verdict on a method.
 
+### Budget-aware comparison + multi-seed CI
+
+`summary.json["pareto"]` (and `leaderboard.json`) carry a **quality-vs-bits/element
+Pareto** built from exp1 (each (method, bit-width) cell carries both its
+`bits_per_element` and reconstruction MSE) plus a **matched-budget selector** — the
+lowest-MSE method at each target bits/elem budget. This compares methods at an
+equal *effective* budget rather than at a nominal bit-width, which is the fair way
+to rank mixed-precision methods (e.g. KVQuant's fp16 outliers cost extra bits).
+The `quality_vs_bits_pareto.png` figure plots it.
+
+For run-to-run variance, `multi_seed_runner.py` re-runs the quality experiments
+over N seeds and reports **mean ± 95% CI** per metric (ranked by mean):
+
+```bash
+python multi_seed_runner.py --n-seeds 5 --experiments 1,2 --out results/
+# -> results/multi_seed_leaderboard.json
+```
+
 ---
 
 ## What is NOT covered (and why)

@@ -6,8 +6,9 @@ is installed, renders the suite's key figures to PNGs:
 
     reconstruction_vs_bits.png     Exp1: K-MSE vs bit-width per method (syn + real)
     accumulation_vs_context.png    Exp2: accumulated attn-output MAE vs context
-    magnitude_diff_density.png     Exp3: per-token magnitude-diff tail collapse
-    throughput_memory.png          Exp4: bits/element + fused dequant + Sinkhorn
+    magnitude_diff_density.png     Exp3: per-token magnitude-diff density per method
+    throughput_memory.png          Exp4: bits/element + dequant latency (+ deep-dive)
+    quality_vs_bits_pareto.png     quality (MSE) vs bits/element Pareto frontier
 
 Constraints honoured:
   * imports ONLY matplotlib, json, os, math, numpy (NO torch -- runs where torch
@@ -674,6 +675,54 @@ def plot_throughput_memory(plt, out_dir):
 
 
 # ---------------------------------------------------------------------------
+# Figure 5: quality-vs-bits/element Pareto + matched budget (from summary.json)
+# ---------------------------------------------------------------------------
+def plot_quality_vs_bits_pareto(plt, out_dir):
+    summ = (_load_json(os.path.join(out_dir, "summary.json"))
+            or _load_json(os.path.join(out_dir, "summary_synthetic.json")))
+    pareto = _safe(summ, "pareto", default=None)
+    if not isinstance(pareto, dict) or not pareto.get("points"):
+        print("  [plots] pareto: no summary pareto data; skipping quality_vs_bits_pareto.")
+        return None
+    points = pareto["points"]
+    frontier = pareto.get("frontier", [])
+
+    fig, ax = plt.subplots(figsize=(8.5, 6))
+    seen = set()
+    for p in points:
+        m = p.get("method")
+        mse = p.get("mse")
+        bpe = p.get("bits_per_element")
+        if not isinstance(mse, (int, float)) or not isinstance(bpe, (int, float)):
+            continue
+        if mse <= 0:
+            continue  # lossless (fp16) -> nothing to show on a log axis
+        lbl = _label(m) if m not in seen else None
+        seen.add(m)
+        ax.scatter(bpe, mse, color=_color(m) or "#1f77b4", s=45,
+                   label=lbl, zorder=3, edgecolor="white", linewidth=0.5)
+    if isinstance(frontier, list) and frontier:
+        fx = [p["bits_per_element"] for p in frontier
+              if isinstance(p.get("mse"), (int, float)) and p["mse"] > 0]
+        fy = [p["mse"] for p in frontier
+              if isinstance(p.get("mse"), (int, float)) and p["mse"] > 0]
+        if len(fx) >= 2:
+            ax.plot(fx, fy, color="black", linewidth=1.5, linestyle="--",
+                    marker="o", markersize=4, label="Pareto frontier", zorder=4)
+    ax.set_yscale("log")
+    ax.set_xlabel("bits / element (each method's own budget)")
+    ax.set_ylabel("combined reconstruction MSE (log)")
+    ax.set_title("Quality vs bits/element  (lower-left = better; frontier dashed)")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(fontsize=8, ncol=2)
+    path = os.path.join(out_dir, "quality_vs_bits_pareto.png")
+    fig.tight_layout()
+    fig.savefig(path, dpi=130, bbox_inches="tight")
+    plt.close(fig)
+    return path
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 def render_all(out_dir="results"):
@@ -696,6 +745,7 @@ def render_all(out_dir="results"):
         ("accumulation_vs_context", plot_accumulation_vs_context),
         ("magnitude_diff_density", plot_magnitude_diff_density),
         ("throughput_memory", plot_throughput_memory),
+        ("quality_vs_bits_pareto", plot_quality_vs_bits_pareto),
     ]
     for name, fn in jobs:
         try:

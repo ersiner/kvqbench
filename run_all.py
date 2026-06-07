@@ -350,18 +350,17 @@ def _metric(method_values: Dict[str, float], higher_is_better: bool) -> Dict[str
     }
 
 
-def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Per-metric per-method rankings across experiments (method-agnostic).
+def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Per-metric per-method raw VALUES (pre-ranking) across experiments.
 
-    Each experiment contributes the metrics it measures per method; every metric
-    ranks ALL methods that ran, with an explicit better-direction. No method is
-    privileged and no paper threshold is applied -- the raw measurements decide
-    the order. (exp3 is diagnostic-only and joins once it sweeps all methods.)
+    Returns ``{exp: {metric: {"higher_is_better": bool, "values": {method: val}}}}``.
+    Shared by the single-run leaderboard and the multi-seed aggregator so both see
+    exactly the same metric definitions.
     """
-    lb: Dict[str, Any] = {}
+    out: Dict[str, Any] = {}
 
     # exp1 -- reconstruction MSE per bit-width (lower is better). 16-bit is the
-    # lossless reference (trivially ~0) and is omitted from the ranking.
+    # lossless reference (trivially ~0) and is omitted.
     r1 = results.get("exp1")
     if isinstance(r1, dict) and not r1.get("error"):
         grid = _safe(r1, "synthetic", "grid", default={})
@@ -380,9 +379,9 @@ def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, 
                     if isinstance(cm, (int, float)):
                         vals[label] = cm
             if vals:
-                exp1[f"combined_mse@b{b}"] = _metric(vals, higher_is_better=False)
+                exp1[f"combined_mse@b{b}"] = {"higher_is_better": False, "values": vals}
         if exp1:
-            lb["exp1"] = exp1
+            out["exp1"] = exp1
 
     # exp2 -- accumulated attention-output MAE @ last step per bit-width (lower).
     r2 = results.get("exp2")
@@ -399,9 +398,9 @@ def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, 
                     if acc:
                         vals[m] = acc[-1]
                 if vals:
-                    exp2[f"accumulated_mae_last@b{bkey}"] = _metric(vals, higher_is_better=False)
+                    exp2[f"accumulated_mae_last@b{bkey}"] = {"higher_is_better": False, "values": vals}
         if exp2:
-            lb["exp2"] = exp2
+            out["exp2"] = exp2
 
     # exp4 -- efficiency: effective bits/elem + compression + stored bytes.
     r4 = results.get("exp4")
@@ -425,15 +424,32 @@ def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, 
                     sbytes[m] = s
         exp4: Dict[str, Any] = {}
         if eff:
-            exp4["effective_bits_per_element"] = _metric(eff, higher_is_better=False)
+            exp4["effective_bits_per_element"] = {"higher_is_better": False, "values": eff}
         if comp:
-            exp4["compression_vs_fp16"] = _metric(comp, higher_is_better=True)
+            exp4["compression_vs_fp16"] = {"higher_is_better": True, "values": comp}
         if sbytes:
-            exp4["state_bytes_total"] = _metric(sbytes, higher_is_better=False)
+            exp4["state_bytes_total"] = {"higher_is_better": False, "values": sbytes}
         if exp4:
-            lb["exp4"] = exp4
+            out["exp4"] = exp4
 
-    return lb
+    return out
+
+
+def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Per-metric per-method rankings across experiments (method-agnostic).
+
+    Each experiment contributes the metrics it measures per method; every metric
+    ranks ALL methods that ran, with an explicit better-direction. No method is
+    privileged and no paper threshold is applied -- the raw measurements decide
+    the order. (exp3 is diagnostic-only and joins once it sweeps all methods.)
+    """
+    return {
+        exp: {
+            metric: _metric(spec["values"], spec["higher_is_better"])
+            for metric, spec in metrics.items()
+        }
+        for exp, metrics in extract_metric_values(results).items()
+    }
 
 
 def collect_data_quality(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -455,6 +471,92 @@ def collect_data_quality(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         "n_flags": len(flags),
         "n_passed": sum(1 for v in flags if v),
     }
+
+
+# Default bits/element budgets the matched-budget selector reports at.
+_PARETO_BUDGETS = (2.0, 2.25, 2.5, 3.0, 4.0, 8.0)
+
+
+def build_pareto(results: Dict[str, Dict[str, Any]],
+                 budgets=_PARETO_BUDGETS) -> Dict[str, Any]:
+    """Quality-vs-bits Pareto frontier + matched-budget selector, from exp1.
+
+    exp1's grid cells carry both ``bits_per_element`` (each method's own budget at
+    that config) and ``combined_mse`` (quality), so each (method, bit-width) is a
+    point in (bits/elem, MSE) space -- a fair, budget-aware comparison that does
+    not privilege any nominal bit-width. Returns:
+      points         -- every {method, bits, bits_per_element, mse} (16-bit excluded);
+      frontier       -- non-dominated points (no other has both lower bits/elem AND
+                        lower MSE), sorted by bits/elem;
+      matched_budget -- per target budget, the lowest-MSE point with bits/elem <=
+                        target (the method to pick at that budget).
+    """
+    r1 = results.get("exp1")
+    if not isinstance(r1, dict) or r1.get("error"):
+        return {}
+    grid = _safe(r1, "synthetic", "grid", default={})
+    bit_widths = _safe(r1, "config", "bit_widths", default=[2, 3, 4, 8, 16])
+    points: List[Dict[str, Any]] = []
+    for label, cells in (grid.items() if isinstance(grid, dict) else []):
+        if not isinstance(cells, dict):
+            continue
+        for b in bit_widths:
+            if not isinstance(b, int) or b >= 16:
+                continue
+            cell = cells.get(f"b{b}")
+            if not isinstance(cell, dict) or "skipped" in cell:
+                continue
+            bpe = cell.get("bits_per_element")
+            mse = cell.get("combined_mse")
+            if isinstance(bpe, (int, float)) and isinstance(mse, (int, float)):
+                points.append({"method": label, "bits": b,
+                               "bits_per_element": float(bpe), "mse": float(mse)})
+    if not points:
+        return {}
+
+    def _dominated(p: Dict[str, Any]) -> bool:
+        for q in points:
+            if q is p:
+                continue
+            if (q["bits_per_element"] <= p["bits_per_element"] and q["mse"] <= p["mse"]
+                    and (q["bits_per_element"] < p["bits_per_element"] or q["mse"] < p["mse"])):
+                return True
+        return False
+
+    frontier = sorted((p for p in points if not _dominated(p)),
+                      key=lambda p: (p["bits_per_element"], p["mse"]))
+
+    matched: Dict[str, Any] = {}
+    for tgt in budgets:
+        cands = [p for p in points if p["bits_per_element"] <= tgt + 1e-9]
+        matched[f"{tgt:g}"] = (
+            min(cands, key=lambda p: p["mse"]) if cands else None
+        )
+    return {"points": points, "frontier": frontier, "matched_budget": matched}
+
+
+def _print_pareto(pareto: Dict[str, Any]) -> None:
+    """Render the matched-budget table + Pareto frontier (quality vs bits/elem)."""
+    if not isinstance(pareto, dict) or not pareto:
+        return
+    matched = pareto.get("matched_budget", {})
+    if isinstance(matched, dict) and matched:
+        headers = ["budget bits/elem", "best method", "bits", "actual bpe", "MSE"]
+        rows = []
+        for tgt, sel in matched.items():
+            if isinstance(sel, dict):
+                rows.append([tgt, sel.get("method"), sel.get("bits"),
+                             sel.get("bits_per_element"), sel.get("mse")])
+            else:
+                rows.append([tgt, "-", "-", "-", "-"])
+        _print_table("Matched-budget selector (lowest reconstruction MSE at <= budget)",
+                     headers, rows)
+    frontier = pareto.get("frontier", [])
+    if isinstance(frontier, list) and frontier:
+        headers = ["method", "bits", "bits/elem", "MSE"]
+        rows = [[p.get("method"), p.get("bits"), p.get("bits_per_element"), p.get("mse")]
+                for p in frontier]
+        _print_table("Quality-vs-bits Pareto frontier (non-dominated)", headers, rows)
 
 
 def _fidelity_table() -> Dict[str, Any]:
@@ -690,6 +792,7 @@ def report_only(out_dir: str) -> int:
             print()
             print(f"=== leaderboard from {fname} ===")
             _print_rankings_summary(leaderboard, data_quality, exp_ids)
+            _print_pareto(sd.get("pareto", {}))
             _print_fidelity_table(sd.get("method_fidelity", {}))
             rendered = True
         except Exception as exc:
@@ -776,6 +879,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ----- leaderboard rankings + data-quality ---------------------------
     rankings = build_leaderboard_rankings(results)
     data_quality = collect_data_quality(results)
+    pareto = build_pareto(results)
     fidelity = _fidelity_table()
     summary = {
         "suite": "kvqbench",
@@ -788,15 +892,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         "timings_sec": timings,
         "method_fidelity": fidelity,
         "rankings": rankings,
+        "pareto": pareto,
         "data_quality": data_quality,
     }
     summary_path = os.path.join(out_dir, "summary.json")
     write_json(summary_path, summary)
-    # Standalone leaderboard deliverable (rankings + data-quality together).
+    # Standalone leaderboard deliverable (rankings + pareto + data-quality).
     leaderboard_path = os.path.join(out_dir, "leaderboard.json")
-    write_json(leaderboard_path, {"rankings": rankings, "data_quality": data_quality})
+    write_json(leaderboard_path,
+               {"rankings": rankings, "pareto": pareto, "data_quality": data_quality})
 
     _print_rankings_summary(rankings, data_quality, exp_ids)
+    _print_pareto(pareto)
     _print_fidelity_table(fidelity)
     print(f"  summary written       : {summary_path}")
     print(f"  leaderboard written   : {leaderboard_path}")
