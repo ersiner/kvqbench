@@ -150,17 +150,20 @@ fi
 section "Done"
 echo "Results in: ${ROOT_DIR}/results/"
 ls -la results/ || true
-echo "Suite-wide verdict (results/summary.json):"
+echo "Suite-wide summary (results/summary.json):"
 ${PY} - <<'PYEOF'
 import json, os
 p = "results/summary.json"
 if os.path.exists(p):
     with open(p) as fh:
         s = json.load(fh)
-    mp = s.get("matches_paper", {})
-    print("  overall_matches_paper:", mp.get("overall_matches_paper"))
-    print("  passed/with-verdict  :",
-          f"{mp.get('n_experiments_passed')}/{mp.get('n_experiments_with_verdict')}")
+    dq = s.get("data_quality", {}) or {}
+    rk = s.get("rankings", {}) or {}
+    n_metrics = sum(len(m) for m in rk.values() if isinstance(m, dict))
+    print("  data_quality all_passed:", dq.get("all_passed"),
+          f"({dq.get('n_passed')}/{dq.get('n_flags')} flags)")
+    print("  leaderboard metrics    :", n_metrics,
+          "across", len(rk), "experiment(s)")
 else:
     print("  (summary.json not found)")
 PYEOF

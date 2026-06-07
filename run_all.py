@@ -3,8 +3,9 @@
 
 Drives the four experiment modules in :mod:`kvqbench.experiments`, prints
 clean human-readable summary tables (stdlib + torch only), and writes per-
-experiment JSON plus a ``summary.json`` rollup carrying a ``matches_paper``
-verdict.
+experiment JSON plus a ``summary.json`` carrying per-metric per-method
+leaderboard rankings + method-agnostic data-quality flags (and a standalone
+``leaderboard.json``).
 
 Design notes
 ------------
@@ -182,14 +183,13 @@ def _safe(d: Any, *path: Any, default: Any = None) -> Any:
 # ---------------------------------------------------------------------------
 # Per-experiment summary printers (best-effort; never raise)
 # ---------------------------------------------------------------------------
-def _print_matches_paper(mp: Any) -> None:
-    """Print a matches_paper block: a labeled dict of leaves, or a bare scalar."""
-    print("  matches_paper:")
-    if isinstance(mp, dict):
-        for k, v in mp.items():
-            print(f"    {k}: {_fmt(v)}")
-    else:
-        print("    " + str(mp))
+def _print_data_quality(dq: Any) -> None:
+    """Print an experiment's data_quality flags (a labeled dict of sanity bools)."""
+    if not isinstance(dq, dict) or not dq:
+        return
+    print("  data_quality:")
+    for k, v in dq.items():
+        print(f"    {k}: {_fmt(v)}")
 
 
 def _summary_exp1(res: Dict[str, Any]) -> None:
@@ -210,7 +210,7 @@ def _summary_exp1(res: Dict[str, Any]) -> None:
         rows.append(row)
     _print_table("Exp1 — K reconstruction MSE (synthetic, dense region)", headers, rows)
     print()
-    print("  matches_paper: " + str(res.get("matches_paper", "")))
+    _print_data_quality(res.get("data_quality"))
     if "real" in res:
         if "skipped" in res["real"]:
             print("  real KV: skipped (" + str(res["real"]["skipped"]) + ")")
@@ -240,14 +240,7 @@ def _summary_exp2(res: Dict[str, Any]) -> None:
     _print_table(f"Exp2 — attention-output error accumulation (@ context t={last})",
                  headers, rows)
     print()
-    print("  matches_paper: " + str(res.get("matches_paper")))
-    detail = res.get("matches_paper_detail", {})
-    if isinstance(detail, dict):
-        for k, v in detail.items():
-            if k == "overall":
-                continue
-            if isinstance(v, (bool, str, int, float)):
-                print(f"    {k}: {_fmt(v)}")
+    _print_data_quality(res.get("data_quality"))
 
 
 def _summary_exp3(res: Dict[str, Any]) -> None:
@@ -256,13 +249,13 @@ def _summary_exp3(res: Dict[str, Any]) -> None:
                "top5%_in_K"]
     rows: List[List[Any]] = []
     for vname, blk in stats.items():
-        checks = blk.get("checks", {}) if isinstance(blk, dict) else {}
+        diag = blk.get("diagnostics", {}) if isinstance(blk, dict) else {}
         rows.append([
             vname,
-            checks.get("K_magnitude_diff_iqr"),
-            checks.get("K_joint_offdiag_mass"),
-            checks.get("K_em_fraction_top5pct"),
-            checks.get("top5pct_count_fraction_in_K"),
+            diag.get("K_magnitude_diff_iqr"),
+            diag.get("K_joint_offdiag_mass"),
+            diag.get("K_em_fraction_top5pct"),
+            diag.get("top5pct_count_fraction_in_K"),
         ])
     _print_table("Exp3 — token-scale outlier analysis (per variant)", headers, rows)
     inc = res.get("incoherence_reduction_factors_K", {})
@@ -271,8 +264,6 @@ def _summary_exp3(res: Dict[str, Any]) -> None:
         print("  Hadamard incoherence reduction (K), >1 == improved:")
         for k, v in inc.items():
             print(f"    {k}: {_fmt(v)}")
-    print()
-    _print_matches_paper(res.get("matches_paper", {}))
 
 
 def _summary_exp4(res: Dict[str, Any]) -> None:
@@ -310,7 +301,7 @@ def _summary_exp4(res: Dict[str, Any]) -> None:
     print("  dequant KVarN-vs-KIVI max gap (full, incl. inverse Hadamard): " +
           _fmt(gap_full) + ("%" if isinstance(gap_full, (int, float)) else ""))
     print("  timing backend: " + str(_safe(res, "config", "timing_backend")))
-    _print_matches_paper(res.get("matches_paper", {}))
+    _print_data_quality(res.get("data_quality"))
 
 
 _SUMMARY_PRINTERS: Dict[int, Callable[[Dict[str, Any]], None]] = {
@@ -322,48 +313,142 @@ _SUMMARY_PRINTERS: Dict[int, Callable[[Dict[str, Any]], None]] = {
 
 
 # ---------------------------------------------------------------------------
-# matches_paper rollup
+# Leaderboard rankings + data-quality rollup
 # ---------------------------------------------------------------------------
-def _matches_to_bool(mp: Any) -> Optional[bool]:
-    """Best-effort reduction of an experiment's matches_paper to a single bool.
+def _rank(method_values: Dict[str, float], higher_is_better: bool) -> List[Dict[str, Any]]:
+    """Sort ``{method: value}`` best-first into ``[{method, value, rank}]``.
 
-    * bool -> itself
-    * dict -> all bool-valued leaves are True (ignores non-bool leaves)
-    * str  -> True iff it contains no 'FAIL' token (exp1 emits a string verdict)
-    * None/other -> None (unknown)
+    Ties share a rank (competition ranking: 1, 2, 2, 4). Non-finite / non-numeric
+    values (and bools) are dropped.
     """
-    if isinstance(mp, bool):
-        return mp
-    if isinstance(mp, dict):
-        bool_leaves = [v for v in mp.values() if isinstance(v, bool)]
-        if not bool_leaves:
-            return None
-        return all(bool_leaves)
-    if isinstance(mp, str):
-        return "FAIL" not in mp.upper()
-    return None
+    items = [
+        (m, float(v)) for m, v in method_values.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v
+    ]
+    items.sort(key=lambda kv: kv[1], reverse=higher_is_better)
+    out: List[Dict[str, Any]] = []
+    last_val: Optional[float] = None
+    rank = 0
+    for i, (m, v) in enumerate(items):
+        if last_val is None or v != last_val:
+            rank = i + 1
+            last_val = v
+        out.append({"method": m, "value": v, "rank": rank})
+    return out
 
 
-def build_rollup(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Assemble the ``matches_paper`` rollup across all run experiments."""
-    per_exp: Dict[str, Any] = {}
-    verdicts: List[bool] = []
-    for key, res in results.items():
-        if not isinstance(res, dict) or res.get("error"):
-            per_exp[key] = {"matches_paper": None, "ran": False,
-                            "error": res.get("error") if isinstance(res, dict) else "missing"}
-            continue
-        mp = res.get("matches_paper")
-        b = _matches_to_bool(mp)
-        per_exp[key] = {"matches_paper": mp, "matches_paper_bool": b, "ran": True}
-        if b is not None:
-            verdicts.append(b)
-    overall = bool(verdicts) and all(verdicts)
+def _metric(method_values: Dict[str, float], higher_is_better: bool) -> Dict[str, Any]:
+    """Wrap a ranked metric with its better-direction (for transparent rendering)."""
     return {
-        "overall_matches_paper": overall,
-        "n_experiments_with_verdict": len(verdicts),
-        "n_experiments_passed": sum(1 for v in verdicts if v),
+        "direction": "higher" if higher_is_better else "lower",
+        "ranking": _rank(method_values, higher_is_better),
+    }
+
+
+def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Per-metric per-method rankings across experiments (method-agnostic).
+
+    Each experiment contributes the metrics it measures per method; every metric
+    ranks ALL methods that ran, with an explicit better-direction. No method is
+    privileged and no paper threshold is applied -- the raw measurements decide
+    the order. (exp3 is diagnostic-only and joins once it sweeps all methods.)
+    """
+    lb: Dict[str, Any] = {}
+
+    # exp1 -- reconstruction MSE per bit-width (lower is better). 16-bit is the
+    # lossless reference (trivially ~0) and is omitted from the ranking.
+    r1 = results.get("exp1")
+    if isinstance(r1, dict) and not r1.get("error"):
+        grid = _safe(r1, "synthetic", "grid", default={})
+        bits = _safe(r1, "config", "bit_widths", default=[2, 3, 4, 8, 16])
+        exp1: Dict[str, Any] = {}
+        for b in bits:
+            if not isinstance(b, int) or b >= 16:
+                continue
+            vals: Dict[str, float] = {}
+            for label, cells in (grid.items() if isinstance(grid, dict) else []):
+                if not isinstance(cells, dict):
+                    continue
+                cell = cells.get(f"b{b}")
+                if isinstance(cell, dict) and "skipped" not in cell:
+                    cm = cell.get("combined_mse")
+                    if isinstance(cm, (int, float)):
+                        vals[label] = cm
+            if vals:
+                exp1[f"combined_mse@b{b}"] = _metric(vals, higher_is_better=False)
+        if exp1:
+            lb["exp1"] = exp1
+
+    # exp2 -- accumulated attention-output MAE @ last step per bit-width (lower).
+    r2 = results.get("exp2")
+    if isinstance(r2, dict) and not r2.get("error"):
+        curves = r2.get("curves", {})
+        exp2: Dict[str, Any] = {}
+        if isinstance(curves, dict):
+            for bkey, methods in curves.items():
+                if not isinstance(methods, dict):
+                    continue
+                vals = {}
+                for m, regimes in methods.items():
+                    acc = _safe(regimes, "accumulated", "mae", default=[])
+                    if acc:
+                        vals[m] = acc[-1]
+                if vals:
+                    exp2[f"accumulated_mae_last@b{bkey}"] = _metric(vals, higher_is_better=False)
+        if exp2:
+            lb["exp2"] = exp2
+
+    # exp4 -- efficiency: effective bits/elem + compression + stored bytes.
+    r4 = results.get("exp4")
+    if isinstance(r4, dict) and not r4.get("error"):
+        mem = r4.get("memory", {})
+        eff: Dict[str, float] = {}
+        comp: Dict[str, float] = {}
+        sbytes: Dict[str, float] = {}
+        if isinstance(mem, dict):
+            for m, blk in mem.items():
+                if not isinstance(blk, dict):
+                    continue
+                e = blk.get("effective_bits_per_element")
+                if isinstance(e, (int, float)):
+                    eff[m] = e
+                c = blk.get("compression_vs_fp16", blk.get("compression_vs_fp16_paper"))
+                if isinstance(c, (int, float)):
+                    comp[m] = c
+                s = blk.get("state_bytes_total")
+                if isinstance(s, (int, float)):
+                    sbytes[m] = s
+        exp4: Dict[str, Any] = {}
+        if eff:
+            exp4["effective_bits_per_element"] = _metric(eff, higher_is_better=False)
+        if comp:
+            exp4["compression_vs_fp16"] = _metric(comp, higher_is_better=True)
+        if sbytes:
+            exp4["state_bytes_total"] = _metric(sbytes, higher_is_better=False)
+        if exp4:
+            lb["exp4"] = exp4
+
+    return lb
+
+
+def collect_data_quality(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Gather each experiment's method-agnostic data_quality flags + an overall."""
+    per_exp: Dict[str, Any] = {}
+    flags: List[bool] = []
+    for key, res in results.items():
+        if not isinstance(res, dict):
+            continue
+        dq = res.get("data_quality")
+        if dq is None:
+            continue
+        per_exp[key] = dq
+        if isinstance(dq, dict):
+            flags.extend(v for v in dq.values() if isinstance(v, bool))
+    return {
         "per_experiment": per_exp,
+        "all_passed": bool(flags) and all(flags),
+        "n_flags": len(flags),
+        "n_passed": sum(1 for v in flags if v),
     }
 
 
@@ -429,7 +514,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--report-only", type=str, default=None, dest="report_only",
-        help="Re-render summary tables + matches_paper rollup from already-saved "
+        help="Re-render summary tables + leaderboard rankings from already-saved "
              "JSON in this results directory, WITHOUT re-running (no torch needed).",
     )
     p.add_argument(
@@ -471,30 +556,51 @@ def _parse_experiment_ids(spec: str) -> List[int]:
     return ids
 
 
-def _print_rollup_table(rollup: Dict[str, Any], exp_ids: List[int]) -> None:
-    """Render the matches_paper rollup table + headline (shared by run/report)."""
+def _print_rankings_summary(
+    leaderboard: Dict[str, Any], data_quality: Dict[str, Any], exp_ids: List[int]
+) -> None:
+    """Render per-metric leaderboard rankings + data-quality flags (run/report)."""
     print()
     print("=" * 72)
-    print("ROLLUP — matches_paper")
+    print("LEADERBOARD — per-metric rankings (all methods; no method privileged)")
     print("=" * 72)
-    headers = ["experiment", "ran", "verdict"]
-    rows = []
-    per_exp = rollup.get("per_experiment", {}) if isinstance(rollup, dict) else {}
+    lb = leaderboard if isinstance(leaderboard, dict) else {}
+    any_metric = False
     for key in (f"exp{n}" for n in exp_ids):
-        blk = per_exp.get(key, {}) if isinstance(per_exp, dict) else {}
-        rows.append([key, blk.get("ran"), blk.get("matches_paper_bool")])
-    _print_table("per-experiment paper-match verdict", headers, rows)
-    print()
-    print(f"  overall_matches_paper : {rollup.get('overall_matches_paper')}  "
-          f"({rollup.get('n_experiments_passed')}/"
-          f"{rollup.get('n_experiments_with_verdict')} with a verdict)")
+        metrics = lb.get(key)
+        if not isinstance(metrics, dict):
+            continue
+        for metric, blk in metrics.items():
+            if not isinstance(blk, dict):
+                continue
+            direction = blk.get("direction", "lower")
+            ranking = blk.get("ranking", [])
+            headers = ["rank", "method", "value"]
+            rows = [[e.get("rank"), e.get("method"), e.get("value")] for e in ranking]
+            _print_table(f"[{key}] {metric}  ({direction} is better)", headers, rows)
+            any_metric = True
+    if not any_metric:
+        print("  (no rankings available)")
+
+    # data-quality flags (method-agnostic sanity, NOT a per-method verdict)
+    dq = data_quality if isinstance(data_quality, dict) else {}
+    per_exp = dq.get("per_experiment", {})
+    if isinstance(per_exp, dict) and per_exp:
+        print()
+        print("  data-quality flags:")
+        for key, flags in per_exp.items():
+            if isinstance(flags, dict):
+                for k, v in flags.items():
+                    print(f"    {key}.{k}: {_fmt(v)}")
+        print(f"  data_quality all_passed : {dq.get('all_passed')}  "
+              f"({dq.get('n_passed')}/{dq.get('n_flags')} flags)")
 
 
 def report_only(out_dir: str) -> int:
-    """Re-render saved experiment tables + rollup from JSON, no torch / no run.
+    """Re-render saved experiment tables + leaderboard from JSON, no torch / no run.
 
-    Reuses the existing ``_SUMMARY_PRINTERS`` and rollup-table renderer; loads
-    are individually guarded so a missing/partial file is skipped, never fatal.
+    Reuses the existing ``_SUMMARY_PRINTERS`` and rankings renderer; loads are
+    individually guarded so a missing/partial file is skipped, never fatal.
     """
     out_dir = os.path.abspath(out_dir)
     print("=" * 72)
@@ -526,9 +632,9 @@ def report_only(out_dir: str) -> int:
             except Exception as exc:
                 print(f"  (skipped: {type(exc).__name__}: {exc})")
 
-    # ----- matches_paper rollup ------------------------------------------
+    # ----- leaderboard rankings + data-quality ---------------------------
     # Prefer summary.json; fall back to suffix-specific summaries if present.
-    rendered_rollup = False
+    rendered = False
     for fname in ("summary.json", "summary_synthetic.json", "summary_real.json"):
         path = os.path.join(out_dir, fname)
         if not os.path.exists(path):
@@ -536,19 +642,19 @@ def report_only(out_dir: str) -> int:
         try:
             with open(path) as fh:
                 summary = json.load(fh)
-            rollup = summary.get("matches_paper", {}) if isinstance(summary, dict) else {}
-            exp_ids = summary.get("experiments_run") if isinstance(summary, dict) else None
-            if not exp_ids:
-                exp_ids = list(EXPERIMENT_IDS)
+            sd = summary if isinstance(summary, dict) else {}
+            leaderboard = sd.get("rankings", {})
+            data_quality = sd.get("data_quality", {})
+            exp_ids = sd.get("experiments_run") or list(EXPERIMENT_IDS)
             print()
-            print(f"=== rollup from {fname} ===")
-            _print_rollup_table(rollup, exp_ids)
-            rendered_rollup = True
+            print(f"=== leaderboard from {fname} ===")
+            _print_rankings_summary(leaderboard, data_quality, exp_ids)
+            rendered = True
         except Exception as exc:
-            print(f"  (rollup {fname} skipped: {type(exc).__name__}: {exc})")
-    if not rendered_rollup:
+            print(f"  (leaderboard {fname} skipped: {type(exc).__name__}: {exc})")
+    if not rendered:
         print()
-        print("  (no summary*.json found to render a matches_paper rollup)")
+        print("  (no summary*.json found to render a leaderboard)")
     return 0
 
 
@@ -624,8 +730,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             except Exception as exc:  # printing must never break the run
                 print(f"[exp{n}] (summary print skipped: {type(exc).__name__}: {exc})")
 
-    # ----- rollup ---------------------------------------------------------
-    rollup = build_rollup(results)
+    # ----- leaderboard rankings + data-quality ---------------------------
+    rankings = build_leaderboard_rankings(results)
+    data_quality = collect_data_quality(results)
     summary = {
         "suite": "kvqbench",
         "mode": "smoke" if args.smoke else "full",
@@ -634,20 +741,25 @@ def main(argv: Optional[List[str]] = None) -> int:
         "experiments_run": exp_ids,
         "environment": env,
         "timings_sec": timings,
-        "matches_paper": rollup,
+        "rankings": rankings,
+        "data_quality": data_quality,
     }
     summary_path = os.path.join(out_dir, "summary.json")
     write_json(summary_path, summary)
+    # Standalone leaderboard deliverable (rankings + data-quality together).
+    leaderboard_path = os.path.join(out_dir, "leaderboard.json")
+    write_json(leaderboard_path, {"rankings": rankings, "data_quality": data_quality})
 
-    _print_rollup_table(rollup, exp_ids)
+    _print_rankings_summary(rankings, data_quality, exp_ids)
     print(f"  summary written       : {summary_path}")
+    print(f"  leaderboard written   : {leaderboard_path}")
 
     # ----- optional plots -------------------------------------------------
     if args.plots:
         _maybe_plot(out_dir)
 
-    # exit non-zero only on a hard crash, not on a paper-mismatch (mismatch is a
-    # scientific result, not a harness failure).
+    # exit non-zero only on a hard crash. Method rankings are a scientific
+    # result, never a harness failure; data-quality flags are reported, not gated.
     any_error = any(isinstance(r, dict) and r.get("error") for r in results.values())
     return 1 if any_error else 0
 
