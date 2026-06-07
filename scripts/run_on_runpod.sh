@@ -67,7 +67,7 @@ echo "[2/5] syncing repo to pod (tar over ssh) ..."
 tar czf - \
   --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='.venv' \
   --exclude='results/*.json' --exclude='results/*.png' --exclude='results/*.log' \
-  --exclude='results/DONE' --exclude='./remote/id_ed25519' \
+  --exclude='results/DONE' --exclude='./remote' \
   . | "${SSH[@]}" root@"$HOST" 'mkdir -p /workspace/qbench/results && tar xzf - -C /workspace/qbench'
 
 echo "[3/5] running benchmark on the pod (smoke -> full -> real + plots) ..."
