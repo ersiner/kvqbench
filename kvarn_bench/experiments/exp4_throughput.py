@@ -171,9 +171,6 @@ def _make_method_cfg(name: str, group_size: int) -> Dict[str, Any]:
     if name == "fp16":
         cfg["k_bits"] = 16
         cfg["v_bits"] = 16
-    if name == "kvarn":
-        cfg["k_bits"] = 2
-        cfg["v_bits"] = 2
     return cfg
 
 

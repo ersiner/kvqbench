@@ -145,6 +145,16 @@ def _safe(d: Any, *path: Any, default: Any = None) -> Any:
 # ---------------------------------------------------------------------------
 # Per-experiment summary printers (best-effort; never raise)
 # ---------------------------------------------------------------------------
+def _print_matches_paper(mp: Any) -> None:
+    """Print a matches_paper block: a labeled dict of leaves, or a bare scalar."""
+    print("  matches_paper:")
+    if isinstance(mp, dict):
+        for k, v in mp.items():
+            print(f"    {k}: {_fmt(v)}")
+    else:
+        print("    " + str(mp))
+
+
 def _summary_exp1(res: Dict[str, Any]) -> None:
     grid = _safe(res, "synthetic", "grid", default={})
     bits = _safe(res, "config", "bit_widths", default=[2, 3, 4, 8, 16])
@@ -225,13 +235,7 @@ def _summary_exp3(res: Dict[str, Any]) -> None:
         for k, v in inc.items():
             print(f"    {k}: {_fmt(v)}")
     print()
-    mp = res.get("matches_paper", {})
-    print("  matches_paper:")
-    if isinstance(mp, dict):
-        for k, v in mp.items():
-            print(f"    {k}: {_fmt(v)}")
-    else:
-        print("    " + str(mp))
+    _print_matches_paper(res.get("matches_paper", {}))
 
 
 def _summary_exp4(res: Dict[str, Any]) -> None:
@@ -240,10 +244,7 @@ def _summary_exp4(res: Dict[str, Any]) -> None:
     rows: List[List[Any]] = []
     # memory is keyed by method name; the row dict carries no 'method' field, so
     # the dict key IS the method label.
-    if isinstance(mem, dict):
-        mem_items = list(mem.items())
-    else:
-        mem_items = [(blk.get("method", blk.get("name")), blk) for blk in (mem or [])]
+    mem_items = list(mem.items()) if isinstance(mem, dict) else []
     for label, blk in mem_items:
         if not isinstance(blk, dict):
             continue
@@ -271,13 +272,7 @@ def _summary_exp4(res: Dict[str, Any]) -> None:
     print("  dequant KVarN-vs-KIVI max gap (full, incl. inverse Hadamard): " +
           _fmt(gap_full) + ("%" if isinstance(gap_full, (int, float)) else ""))
     print("  timing backend: " + str(_safe(res, "config", "timing_backend")))
-    mp = res.get("matches_paper", {})
-    print("  matches_paper:")
-    if isinstance(mp, dict):
-        for k, v in mp.items():
-            print(f"    {k}: {_fmt(v)}")
-    else:
-        print("    " + str(mp))
+    _print_matches_paper(res.get("matches_paper", {}))
 
 
 _SUMMARY_PRINTERS: Dict[int, Callable[[Dict[str, Any]], None]] = {

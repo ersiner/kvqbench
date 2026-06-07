@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Type
 
-from .base import Quantizer, split_regions, join_regions, state_tensor_bytes
+from .base import Quantizer
 from .fp16 import FP16Ref
 from .rtn import RTNPerTensor, RTNPerToken, RTNPerChannel
 from .kivi import KIVI
@@ -48,9 +48,6 @@ __all__ = [
     "REGISTRY",
     "build",
     "list_methods",
-    "split_regions",
-    "join_regions",
-    "state_tensor_bytes",
     "FP16Ref",
     "RTNPerTensor",
     "RTNPerToken",

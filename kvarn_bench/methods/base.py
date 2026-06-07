@@ -9,7 +9,7 @@ method only quantizes the dense body and keeps sink/residual slices verbatim.
 from __future__ import annotations
 
 import abc
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 import torch
 
@@ -103,7 +103,6 @@ class Quantizer(abc.ABC):
         self.group_size = int(group_size)
         self.sink = int(sink)
         self.residual = int(residual)
-        self.extra = dict(kw)
 
     # -- subclass API -------------------------------------------------------
     @abc.abstractmethod
@@ -122,10 +121,6 @@ class Quantizer(abc.ABC):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """``dequantize(quantize(K, V))`` round trip."""
         return self.dequantize(self.quantize(K, V))
-
-    def state_bytes(self, state: Dict[str, Any]) -> int:
-        """ACTUAL bytes of stored state, measured from every tensor it holds."""
-        return state_tensor_bytes(state)
 
     @abc.abstractmethod
     def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:

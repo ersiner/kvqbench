@@ -138,7 +138,6 @@ def capture_real_kv(
     dev = _resolve_device(device)
     try:
         import transformers  # noqa: F401
-        from transformers import AutoModelForCausalLM, AutoTokenizer
     except Exception as exc:  # pragma: no cover - environment dependent
         raise RuntimeError(
             "capture_real_kv requires the 'transformers' package, which is not "
