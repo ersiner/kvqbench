@@ -48,7 +48,7 @@
     "methods": [
       {
         "name": "FP16 reference (no quantization)",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "None - K kept in fp16 (identity).",
         "v_quant": "None - V kept in fp16 (identity).",
         "uses_rotation": false,
@@ -58,7 +58,7 @@
       },
       {
         "name": "RTN per-tensor (asymmetric)",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Asymmetric affine RTN, single scale+zero-point over the ENTIRE K tensor (all batch/head/token/channel). dim=None reduction.",
         "v_quant": "Asymmetric affine RTN, single scale+zero-point over the entire V tensor.",
         "uses_rotation": false,
@@ -68,7 +68,7 @@
       },
       {
         "name": "RTN per-token (asymmetric)",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Asymmetric affine RTN, one scale+zero-point per token (reduce over channel axis head_dim). dim=-1 on [...,seq_len,head_dim].",
         "v_quant": "Asymmetric affine RTN, one scale+zero-point per token (reduce over head_dim).",
         "uses_rotation": false,
@@ -78,7 +78,7 @@
       },
       {
         "name": "RTN per-channel (asymmetric)",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Asymmetric affine RTN, one scale+zero-point per channel (reduce over token axis seq_len). dim=-2 on [...,seq_len,head_dim].",
         "v_quant": "Asymmetric affine RTN, one scale+zero-point per channel (reduce over seq_len).",
         "uses_rotation": false,
@@ -88,17 +88,17 @@
       },
       {
         "name": "KIVI",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Per-CHANNEL, grouped: transpose K to [head_dim, seq_len], group along token axis in chunks of G; asymmetric RTN per (channel,group). Default G=32 (native); also run G=128 to match KVarN. Streaming: flush a full R=128-token block at a time, trailing <R tokens stay fp16.",
         "v_quant": "Per-TOKEN, grouped: group each token's head_dim vector into head_dim/G groups of G channels; asymmetric RTN per (token,group). Streaming: sliding fp16 window of R=128, pop-front oldest token, quantize per-token, push to store.",
         "uses_rotation": false,
-        "algorithm": "RTN with single scale+zero per group. zero=min, scale=(max-min)/(2^b-1). K per-channel because keys have persistent outlier channels; V per-token because attention reduces over tokens so per-token error stays self-contained. 2/2 bits default, ~2.3 bits/elem. No rotation, no variance normalization. Primary baseline KVarN extends.",
+        "algorithm": "RTN with single scale+zero per group. zero=min, scale=(max-min)/(2^b-1). K per-channel because keys have persistent outlier channels; V per-token because attention reduces over tokens so per-token error stays self-contained. 2/2 bits default, ~2.3 bits/elem. No rotation, no variance normalization.",
         "pseudocode": "def quantize_group_asym(x,b):  # x:[...,G] groups along last dim\n    qmax=(1<<b)-1; z=x.amin(-1,keepdim=True); s=((x.amax(-1,keepdim=True)-z)/qmax).clamp_min(1e-8)\n    code=torch.round((x-z)/s).clamp_(0,qmax); return code,s,z\ndef kivi_quant_K(K,G,b):        # K:[T,D]\n    Kt=K.transpose(-1,-2).contiguous(); d,n=Kt.shape\n    Kt=Kt.view(d,n//G,G); return quantize_group_asym(Kt,b)   # dequant->view(d,n).T\ndef kivi_quant_V(V,G,b):        # V:[T,D]\n    n,d=V.shape; Vg=V.view(n,d//G,G); return quantize_group_asym(Vg,b)  # dequant->view(n,d)\ndef kivi_dequant(code,s,z): return code*s+z",
         "notes": "Defaults: k_bits=v_bits=2, group_size=32 (64 ok, 128 hurts native KIVI), residual_length R=128. Tuning-free, supports GQA. MSE-optimal per group but NOT end-to-end optimal (the paper's core critique). aux scale/zero fp16. COSMETIC: cc performs the per-group min/max/scale/round reductions in fp32 (inputs cast to float32 before reduction) rather than the native bf16/fp16 working precision; this is a cosmetic numerical-precision detail that does not change the algorithm."
       },
       {
         "name": "QuaRot / Hadamard-RTN",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Apply normalized Walsh-Hadamard H (head_dim x head_dim, power of two) along head_dim per head (post-RoPE, online for K), then asymmetric RTN. Paper labels this 'QuaRot'/'Hadamard'. K stored in rotated frame; inverse Hadamard (H^T=H) applied after dequant.",
         "v_quant": "Hadamard along head_dim (absorbed into W_V/W_O offline in full QuaRot; here applied explicitly as V@H), then asymmetric RTN. Inverse Hadamard after dequant.",
         "uses_rotation": true,
@@ -108,7 +108,7 @@
       },
       {
         "name": "KVQuant (uniform tensor-level approximation)",
-        "role": "baseline",
+        "role": "method",
         "k_quant": "Per-CHANNEL asymmetric uniform, quantized PRE-RoPE (RoPE re-applied after dequant). Optional dense-and-sparse: keep top ~1% most-extreme K values per channel in fp16 sparse side-matrix, quantize the dense 99% after outlier removal (tightens min/max). ~2.4 bits/elem with 1% outliers.",
         "v_quant": "Per-TOKEN asymmetric uniform; optional top-1% per-token fp16 outliers in sparse side-matrix.",
         "uses_rotation": false,
@@ -117,14 +117,14 @@
         "notes": "FEASIBLE at tensor level only in its uniform+outlier form. NUQ (non-uniform k-means signposts) and Fisher sensitivity weights require offline calibration data and per-layer Fisher diagonals -> NOT isolatable; document the simplification. Mixed precision (UP=No). ~2.4 bits/elem at 1% outliers. ADDITIONAL COSMETIC APPROXIMATIONS: (1) cc normalizes each vector to [-1,1] before deriving the datatype/levels, rather than KVQuant's calibrated per-channel normalization constants -- a cosmetic per-vector approximation. (2) the outlier threshold is taken as an (approximate) two-sided per-vector threshold on |x| (torch.quantile of abs along the reduction axis) rather than KVQuant's exact per-channel two-sided outlier selection -- also cosmetic. Neither changes the dense-and-sparse character captured here."
       },
       {
-        "name": "KVarN (proposed)",
-        "role": "proposed",
+        "name": "KVarN",
+        "role": "method",
         "k_quant": "Tile K_rot=[head_dim, group] (rows=channels, cols=tokens). Stage1 Hadamard along head_dim (channel) per head. Stage2 dual-axis VarN (alternating log-domain std balancing) -> s_col_sk[1,G]=per-token, s_row_sk[D,1]=per-channel. Stage3 asymmetric per-ROW RTN (=per-channel) zero=row-min, scale=(row max-min)/(2^b-1). Stage4 absorb RTN scale&zero into per-channel sinkhorn scale: s_col_K=s_chan*rtn_scale[D], zp_K=s_chan*rtn_zp[D], s_row_K=s_tok[G] raw. Default 4-bit K (paper headline 2-bit). K per-channel (inherits KIVI).",
         "v_quant": "Tile V_rot=[group, head_dim] (rows=tokens, cols=channels). Stage1 Hadamard along head_dim. Stage2 VarN -> s_col_sk[1,D]=per-channel, s_row_sk[G,1]=per-token. Stage3 asymmetric per-ROW RTN (=per-token). Stage4 absorb into per-token sinkhorn scale: s_row_V=s_tok*rtn_scale[G], zp_V=s_tok*rtn_zp[G], s_col_V=s_chan[D] raw. Default 2-bit V. V per-token (inherits KIVI).",
         "uses_rotation": true,
         "algorithm": "Pipeline (per head, per G=128-token tile): CACHE -> Hadamard rotation (channel axis only, QuaRot layout, H=H^T=H^-1) -> VarN dual-scaling variance normalization (calibration-free, online from the tile) -> asymmetric per-row RTN -> scale absorption (fold RTN scale+zero into matching sinkhorn axis so dequant costs ONE extra multiply/elem). VarN (Alg.1, authoritative source uses std; paper uses 0.5*log(var)=log(std), equivalent): maintain log_s_col[1,C], log_s_row[R,1]; alternate col-then-row, accumulate log(std) in log space, clamp std to [1e-3,1e3], clamp log-scale to [-0.3,10.0], 16 iters (converges ~4); BEST-SO-FAR selection by imbalance Imb=max(sc)/max(min(sc),1e-8)+max(sr)/max(min(sr),1e-8); return balanced=M/s_col/s_row. Result: tile with uniform variance along BOTH axes => per-token magnitude preserved (fixes E_M token-scale errors that drive error accumulation). Three-region cache: S=128 sink fp16, 2-bit/4-bit body, R=128 trailing fp16. Dequant in rotated frame then external inverse Hadamard.",
         "pseudocode": "ITERS=16; CLIP_STD=(1e-3,1e3); CLIP_LOGS=(-0.3,10.0)\ndef variance_normalize(M,iters=ITERS):  # M:[R,C]\n    R,C=M.shape; lc=torch.zeros(1,C); lr=torch.zeros(R,1)\n    cur=M/lc.exp()/lr.exp(); imb_best=imbalance(cur); sc=lc.exp().clone(); sr=lr.exp().clone()\n    for _ in range(iters):\n        cs=cur.std(0,keepdim=True).clamp(*CLIP_STD); lc=(lc+cs.log()).clip(*CLIP_LOGS); cur=M/lc.exp()/lr.exp()\n        rs=cur.std(1,keepdim=True).clamp(*CLIP_STD); lr=(lr+rs.log()).clip(*CLIP_LOGS); cur=M/lc.exp()/lr.exp()\n        imb=imbalance(cur)\n        if imb<=imb_best: imb_best=imb; sc=lc.exp().clone(); sr=lr.exp().clone()\n    return M/sc/sr, sc, sr   # s_col=sc[1,C], s_row=sr[R,1]\ndef imbalance(M):\n    sc=M.std(0); sr=M.std(1)\n    return sc.max()/sc.min().clamp_min(1e-8)+sr.max()/sr.min().clamp_min(1e-8)\ndef _rtn_per_row(M,b):       # asymmetric, per row, whole row=one group\n    qmax=(1<<b)-1; lo=M.amin(1,keepdim=True); hi=M.amax(1,keepdim=True)\n    s=((hi-lo)/qmax).clamp_min(1e-10); zp=lo\n    q=torch.clamp(torch.round((M-zp)/s),0,qmax).int(); return q,s,zp\nH=hadamard_matrix(head_dim)  # ==H.T==H^-1\ndef kvarn_quant_K(K,b=4):    # K:[group,D] fp16 raw\n    Krot=(K@H).T                       # [D,group] channels x tokens\n    bal,s_col_sk,s_row_sk=variance_normalize(Krot)   # s_col_sk[1,G]=tok, s_row_sk[D,1]=chan\n    q,rs,rz=_rtn_per_row(bal,b)         # per-channel (row)\n    s_col_K=(s_row_sk*rs).squeeze(-1)  # [D] absorbed per-chan scale\n    zp_K   =(s_row_sk*rz).squeeze(-1)  # [D] absorbed per-chan zero\n    s_row_K=s_col_sk.squeeze(0)        # [G] per-token sinkhorn\n    return pack_lowbit(q,b),s_col_K,zp_K,s_row_K\ndef kvarn_dequant_K(qp,s_col_K,zp_K,s_row_K,b):\n    q=unpack_lowbit(qp,b).float()      # [D,group]\n    Krot=(q*s_col_K[:,None]+zp_K[:,None])*s_row_K[None,:]\n    return (H@Krot).T                  # inverse Hadamard -> [group,D]\ndef kvarn_quant_V(V,b=2):    # V:[group,D] fp16 raw\n    Vrot=V@H                           # [group,D] tokens x channels\n    bal,s_col_sk,s_row_sk=variance_normalize(Vrot)   # s_col_sk[1,D]=chan, s_row_sk[G,1]=tok\n    q,rs,rz=_rtn_per_row(bal,b)         # per-token (row)\n    s_row_V=(s_row_sk*rs).squeeze(-1)  # [G] absorbed per-tok scale\n    zp_V   =(s_row_sk*rz).squeeze(-1)  # [G] absorbed per-tok zero\n    s_col_V=s_col_sk.squeeze(0)        # [D] per-channel sinkhorn\n    return pack_lowbit(q,b),s_col_V,s_row_V,zp_V\ndef kvarn_dequant_V(qp,s_col_V,s_row_V,zp_V,b):\n    q=unpack_lowbit(qp,b).float()      # [group,D]\n    Vrot=(q*s_row_V[:,None]+zp_V[:,None])*s_col_V[None,:]\n    return Vrot@H                      # inverse Hadamard -> [group,D]\n# pack_lowbit: 8//b values/byte (byte=idx//pack, shift=(idx%pack)*b). Sink S=128 & trailing R=128 stay fp16.",
-        "notes": "Proposed method. Authoritative source = huawei-csl/KVarN sinkhorn.py/kvarn_store.py/kvarn_decode.py (verified against tool-results boyl97ntb.txt). Source uses std; paper Alg.1 uses 0.5*log(var)=log(std) (equivalent). Shipped public preset k4v2 (4-bit K/2-bit V); store asserts bits==4 (2-bit packing supported but path not fully exercised); math is bit-width-agnostic. Aux precision: paper says FP8 scales + FP16 zero-point (2.25 bits/elem -> 2.3); shipped reference stores fp16 (use paper's accounting for bit budget). Optional KVARN_RTN_QUANTILE outlier-clamp (impl-only, default off). Dual scale costs ~1.4% dequant overhead (Fig.11). group must equal block_size=128. Best-so-far handles non-monotone Sinkhorn convergence. Hadamard: normalized Sylvester Walsh-Hadamard, entries +-1/sqrt(D), applied head-wise (block-diagonal, block=head_dim=128)."
+        "notes": "Authoritative source = huawei-csl/KVarN sinkhorn.py/kvarn_store.py/kvarn_decode.py (verified against tool-results boyl97ntb.txt). Source uses std; paper Alg.1 uses 0.5*log(var)=log(std) (equivalent). Shipped public preset k4v2 (4-bit K/2-bit V); store asserts bits==4 (2-bit packing supported but path not fully exercised); math is bit-width-agnostic. Aux precision: paper says FP8 scales + FP16 zero-point (2.25 bits/elem -> 2.3); shipped reference stores fp16 (use paper's accounting for bit budget). Optional KVARN_RTN_QUANTILE outlier-clamp (impl-only, default off). Dual scale costs ~1.4% dequant overhead (Fig.11). group must equal block_size=128. Best-so-far handles non-monotone Sinkhorn convergence. Hadamard: normalized Sylvester Walsh-Hadamard, entries +-1/sqrt(D), applied head-wise (block-diagonal, block=head_dim=128)."
       }
     ],
     "model_configs": [

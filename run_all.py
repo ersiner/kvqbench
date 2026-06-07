@@ -814,7 +814,7 @@ def _maybe_plot(out_dir: str) -> None:
         if not os.path.exists(plots_path):
             print("  plots: results/plots.py not found; skipped.")
             return
-        spec = importlib.util.spec_from_file_location("kvarn_plots", plots_path)
+        spec = importlib.util.spec_from_file_location("kvqbench_plots", plots_path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)  # type: ignore[union-attr]
         made = mod.render_all(out_dir)
