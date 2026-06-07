@@ -17,10 +17,13 @@ leaderboards** — not as pass/fail against any single paper — alongside a
 per-method **fidelity** tag describing how faithfully each implementation tracks
 its published form.
 
-Origin: the suite began as a reproduction of **KVarN** (*"Variance-Normalized
-KV-Cache Quantization Mitigates Decode-Time Error Accumulation"*, Mueller et al.,
-Huawei CSL, arXiv:**2606.03458**, code `huawei-csl/KVarN`); it has since been
-reframed into a neutral benchmark where KVarN is one method among many.
+Origin: kvqbench began as an **implementation of the tensor-level benchmark suite
+described in the KVarN study** (*"Variance-Normalized KV-Cache Quantization
+Mitigates Decode-Time Error Accumulation"*, Mueller et al., Huawei CSL,
+arXiv:**2606.03458**, code [`huawei-csl/KVarN`](https://github.com/huawei-csl/KVarN))
+— its experiments, metrics and method set were derived from that paper. It has
+since **moved to be an independent, method-neutral benchmark** where KVarN is one
+method among eleven, with no privileged status (see *Acknowledgments*).
 
 Everything is **explicitly seeded**, runs on a single modest GPU (or CPU for a
 smoke test), and emits human-readable tables plus machine-readable JSON
@@ -304,3 +307,22 @@ method (the implementation in `kvqbench/methods/kvarn.py` is an independent
 reimplementation). Those files retain their original SPDX `Apache-2.0` headers;
 attribution is in [`NOTICE`](NOTICE). Per-method sources are in
 [`docs/PAPERS.md`](docs/PAPERS.md).
+
+---
+
+## Acknowledgments
+
+kvqbench started as an implementation of the tensor-level benchmark suite
+described in the **KVarN** study (*"Variance-Normalized KV-Cache Quantization
+Mitigates Decode-Time Error Accumulation"*, Mueller et al., Huawei CSL,
+arXiv:[2606.03458](https://arxiv.org/abs/2606.03458)) — its experiments, metrics,
+and method set were derived from that paper and its open-source reference
+implementation, [huawei-csl/KVarN](https://github.com/huawei-csl/KVarN). It has
+since **moved to be an independent, method-neutral benchmark**: KVarN is now one
+method among eleven, with no privileged status and no paper-reproduction pass/fail
+goal.
+
+Grateful acknowledgment to the KVarN authors — their paper defined the
+experimental protocol this benchmark generalizes, and their Apache-2.0 release is
+vendored under `kvqbench/methods/kvarn/reference/` as the `kvarn` provenance
+reference.

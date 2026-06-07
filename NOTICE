@@ -1,7 +1,19 @@
 kvqbench
-Copyright 2026 The kvqbench authors
+Copyright 2026 Ersin Er
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+--------------------------------------------------------------------------------
+Origin
+--------------------------------------------------------------------------------
+
+kvqbench started as an implementation of the tensor-level benchmark suite
+described in the KVarN study ("Variance-Normalized KV-Cache Quantization
+Mitigates Decode-Time Error Accumulation", Mueller et al., Huawei CSL,
+arXiv:2606.03458; code https://github.com/huawei-csl/KVarN). Its experiments,
+metrics, and method set were derived from that paper and its reference
+implementation. It has since moved to be an independent, method-neutral
+benchmark in which KVarN is one method among many.
 
 --------------------------------------------------------------------------------
 Third-party code bundled in this repository
