@@ -5,7 +5,9 @@ results/*.json
 results/*.png
 results/*.csv
 results/*.log
+results/*.jsonl
 results/DONE
+results*.bak/
 .venv/
 
 # secrets / credentials — NEVER commit

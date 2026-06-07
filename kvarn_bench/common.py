@@ -27,7 +27,7 @@ Accounting
 from __future__ import annotations
 
 import math
-from typing import Optional, Sequence, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 
@@ -231,7 +231,8 @@ def _imbalance(tile: torch.Tensor) -> torch.Tensor:
 def variance_normalize(
     M: torch.Tensor,
     iters: int = _DEFAULT_ITERATIONS,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return_trace: bool = False,
+):
     """Log-domain alternating std-balancing (VarN), ported byte-exact.
 
     Balances the last two axes so both row-std and column-std become uniform.
@@ -249,16 +250,27 @@ def variance_normalize(
     Args:
         M:     [R, C] or [N, R, C] real tensor (cast to fp32 internally).
         iters: number of alternating col/row passes (default 16).
+        return_trace: when True (batched [N,R,C] only), additionally return a
+            per-iteration imbalance trace -- a list of ``iters + 1`` python
+            floats. ``trace[0]`` is the mean (over tiles) imbalance of the raw
+            tile; ``trace[i]`` (i>=1) is the mean running-MIN imbalance after the
+            i-th col/row pass. This is a pure side-output: it does NOT change the
+            default-path math, op order, or the (balanced, s_col, s_row) return.
 
     Returns:
         balanced: same shape as ``M``, fp32.
         s_col:    [1, C] (or [N, 1, C]) fp32 -- scale along axis -1.
         s_row:    [R, 1] (or [N, R, 1]) fp32 -- scale along axis -2.
+
+        When ``return_trace=True`` the tuple is extended with a fourth element
+        ``trace`` (list[float]); only supported for the batched [N,R,C] path.
     """
     if M.dim() == 2:
+        if return_trace:
+            raise ValueError("return_trace is only supported for batched [N,R,C] input")
         return _variance_normalize_2d(M, iters)
     if M.dim() == 3:
-        return _variance_normalize_batched(M, iters)
+        return _variance_normalize_batched(M, iters, return_trace=return_trace)
     raise ValueError(f"variance_normalize expects 2D or 3D, got {M.dim()}D")
 
 
@@ -297,8 +309,8 @@ def _variance_normalize_2d(
 
 
 def _variance_normalize_batched(
-    tiles: torch.Tensor, iterations: int
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    tiles: torch.Tensor, iterations: int, return_trace: bool = False
+):
     m = tiles.to(torch.float32)
     N, R, C = m.shape
     dev = m.device
@@ -310,6 +322,12 @@ def _variance_normalize_batched(
     imb_best = _imbalance(cur)  # [N]
     sc_best = log_s_col.exp().clone()
     sr_best = log_s_row.exp().clone()
+
+    # Pure side-output: the per-iteration running-best imbalance trace. trace[0]
+    # is the raw-tile imbalance (mean over tiles); every append below reads the
+    # SAME ``imb_best`` the default best-so-far snapshot already maintains, so it
+    # never reorders or alters the default-path math.
+    trace: List[float] = [float(imb_best.mean().item())] if return_trace else []
 
     for _ in range(iterations):
         col_std = cur.std(dim=1, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
@@ -327,8 +345,17 @@ def _variance_normalize_batched(
             sc_best = mask * log_s_col.exp() + (1 - mask) * sc_best
             sr_best = mask * log_s_row.exp() + (1 - mask) * sr_best
             imb_best = torch.where(better, imb, imb_best)
+        # ``imb_best`` after this guarded block always equals
+        # torch.minimum(imb_best_prev, imb): where imb<=best the masked update
+        # writes imb, elsewhere it keeps best, and when no tile improves the
+        # guard skips a no-op. So this records the same running-MIN trace as the
+        # old exp4._varn_trace without touching the default snapshot logic above.
+        if return_trace:
+            trace.append(float(imb_best.mean().item()))
 
     balanced = m / sc_best / sr_best
+    if return_trace:
+        return balanced, sc_best, sr_best, trace
     return balanced, sc_best, sr_best
 
 

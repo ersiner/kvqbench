@@ -62,9 +62,11 @@ persists the returned dict).
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 import torch
 
@@ -145,6 +147,30 @@ def _time_fn(
 
 
 # ===========================================================================
+# Crash-survivable per-cell sidecar (deviates from the "experiments write
+# nothing" convention -- this is a best-effort crash log, not a result file).
+# ===========================================================================
+def _append_crash_record(crash_log_path: Optional[str], record: Dict[str, Any]) -> None:
+    """Append ONE flushed JSON line to the crash-log sidecar (best-effort).
+
+    Long GPU sweeps otherwise only persist via the per-experiment JSON the
+    harness writes AFTER the whole experiment finishes; a mid-sweep crash loses
+    everything. This appends + flushes one line per completed cell so partial
+    progress survives. Wrapped so a write failure NEVER breaks the run, and it
+    does NOT touch the returned dict (pure additive side-output).
+    """
+    if not crash_log_path:
+        return
+    try:
+        with open(crash_log_path, "a") as f:
+            f.write(json.dumps(record) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:  # pragma: no cover - sidecar must never break the run
+        pass
+
+
+# ===========================================================================
 # Sub-protocol (1): quantize latency vs context length
 # ===========================================================================
 def _make_method_cfg(name: str, group_size: int) -> Dict[str, Any]:
@@ -181,12 +207,18 @@ def _quantize_latency(
     dtype: torch.dtype,
     warmup: int,
     iters: int,
+    crash_log_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Time the full quantize path per method at each context length.
 
     Returns a nested table: rows[method][context] -> {median_ms, p90_ms,
     tokens_per_s, ...}. ms/layer is the per-call quantize time on a
     [1, Hkv, T, D] tensor (one layer's KV at KV-head granularity).
+
+    This is the longest / most crash-prone sweep (per-method x per-context
+    timing). After each cell completes we append one flushed JSON line to the
+    crash-log sidecar (``crash_log_path``) so a mid-sweep crash keeps partial
+    progress; that side-output is best-effort and does not affect ``rows``.
     """
     rows: Dict[str, Dict[str, Any]] = {}
     for name in methods:
@@ -211,6 +243,17 @@ def _quantize_latency(
             summ["tokens_per_s"] = (Tg / med_s) if med_s > 0 else float("inf")
             summ["kv_tokens_per_s"] = (tokens / med_s) if med_s > 0 else float("inf")
             rows[name][str(Tg)] = summ
+            # Crash-survivable sidecar: one flushed line per completed cell.
+            _append_crash_record(crash_log_path, {
+                "protocol": "quantize_latency",
+                "method": name,
+                "context": int(Tg),
+                "median_ms": summ["median_ms"],
+                "p90_ms": summ["p90_ms"],
+                "ms_per_layer": summ["ms_per_layer"],
+                "tokens_per_s": summ["tokens_per_s"],
+                "kv_tokens_per_s": summ["kv_tokens_per_s"],
+            })
             del K, V
             if device.type == "cuda":
                 torch.cuda.empty_cache()
@@ -620,58 +663,11 @@ def _memory(
 # ===========================================================================
 # Sub-protocol (4): VarN imbalance convergence vs iters / time
 # ===========================================================================
-# Constants mirror common.variance_normalize / reference_source/sinkhorn.py.
-_CLIP_STD_MIN = 1e-3
-_CLIP_STD_MAX = 1e3
-_LOG_S_MIN = -0.3
-_LOG_S_MAX = 10.0
-
-
-def _imbalance_per_tile(tile: torch.Tensor) -> torch.Tensor:
-    """Std-based imbalance on the last two axes; returns [N] for [N,R,C]."""
-    sc = tile.std(dim=-2)
-    sr = tile.std(dim=-1)
-    return (
-        sc.amax(dim=-1) / sc.amin(dim=-1).clamp_min(1e-8)
-        + sr.amax(dim=-1) / sr.amin(dim=-1).clamp_min(1e-8)
-    )
-
-
-def _varn_trace(
-    tiles: torch.Tensor, iterations: int
-) -> Tuple[List[float], torch.Tensor]:
-    """Batched VarN with a per-iteration imbalance trace.
-
-    Byte-identical math to ``common._variance_normalize_batched`` but records
-    the mean (over tiles) running-best imbalance after each iteration. Returns
-    (trace[0..iterations] including the pre-loop value, final per-tile best
-    imbalance). ``trace[0]`` is the imbalance of the raw tile.
-    """
-    m = tiles.to(torch.float32)
-    N, R, C = m.shape
-    dev = m.device
-    log_s_col = torch.zeros(N, 1, C, device=dev)
-    log_s_row = torch.zeros(N, R, 1, device=dev)
-
-    cur = m / log_s_col.exp() / log_s_row.exp()
-    imb_best = _imbalance_per_tile(cur)  # [N]
-    trace: List[float] = [float(imb_best.mean().item())]
-
-    for _ in range(iterations):
-        col_std = cur.std(dim=1, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
-        log_s_col = (log_s_col + col_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
-        cur = m / log_s_col.exp() / log_s_row.exp()
-
-        row_std = cur.std(dim=2, keepdim=True).clamp(_CLIP_STD_MIN, _CLIP_STD_MAX)
-        log_s_row = (log_s_row + row_std.log()).clip(_LOG_S_MIN, _LOG_S_MAX)
-        cur = m / log_s_col.exp() / log_s_row.exp()
-
-        imb = _imbalance_per_tile(cur)  # [N]
-        imb_best = torch.minimum(imb_best, imb)
-        trace.append(float(imb_best.mean().item()))
-    return trace, imb_best
-
-
+# The per-iteration imbalance trace, the batched Sinkhorn loop, the std/log
+# clamp constants and the std-based imbalance metric all live in common (the
+# faithful core). This study reads them via
+# ``common.variance_normalize(tiles, iters, return_trace=True)`` so there is a
+# single source of truth -- no duplicated loop/constants to drift.
 def _build_varn_tiles(
     Hkv: int,
     T: int,
@@ -722,8 +718,12 @@ def _varn_convergence(
     tiles = _build_varn_tiles(Hkv, context, D, group_size, seed, device, dtype)
     max_iters = max(sinkhorn_iters)
 
-    # Full per-iteration imbalance trace (running-best, mean over tiles).
-    trace, final_best = _varn_trace(tiles, max_iters)
+    # Full per-iteration imbalance trace (running-best, mean over tiles) from the
+    # common Sinkhorn core: trace[0] = raw-tile imbalance, trace[i] = running-min
+    # after the i-th pass. The (balanced, scales) outputs are unused here.
+    _balanced, _sc, _sr, trace = common.variance_normalize(
+        tiles, max_iters, return_trace=True
+    )
     best_imb = trace[-1]
     perfect = 2.0  # a perfectly balanced tile has imbalance == 2
 
@@ -903,9 +903,22 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
         except Exception as exc:  # pragma: no cover - env dependent
             real_note = f"capture_real_kv unavailable ({type(exc).__name__}); using synthetic shapes."
 
+    # Crash-survivable per-cell sidecar path (best-effort; deviates from the
+    # "experiments write nothing" convention deliberately -- it is a crash log,
+    # not a result file). Any failure to prepare it disables the sidecar without
+    # affecting the run or the returned dict.
+    crash_log_path: Optional[str] = None
+    try:
+        out_dir = _get(args, "out", "results/")
+        os.makedirs(out_dir, exist_ok=True)
+        crash_log_path = os.path.join(out_dir, "exp4_records.jsonl")
+    except Exception:  # pragma: no cover - sidecar must never break the run
+        crash_log_path = None
+
     # --- (1) quantize latency ---
     quantize_tbl = _quantize_latency(
-        methods, contexts, Hkv, D, group_size, seed, dev, dtype, warmup, iters
+        methods, contexts, Hkv, D, group_size, seed, dev, dtype, warmup, iters,
+        crash_log_path=crash_log_path,
     )
 
     # --- (2) dequant latency (Fig.11 config) ---
