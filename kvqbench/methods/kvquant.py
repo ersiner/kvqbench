@@ -1,14 +1,19 @@
-"""kvqbench.methods.kvquant — KVQuant uniform+outlier approximation.
+"""kvqbench.methods.kvquant — KVQuant non-uniform (NUQ) + dense-and-sparse.
 
-Tensor-level approximation of KVQuant: per-CHANNEL uniform K, per-TOKEN uniform
-V, plus an optional top-p% fp16 outlier mask kept in a sparse side store.
+Tensor-level implementation of KVQuant (Hooper et al., arXiv:2401.18079): per-vector
+affine normalization to [-1, 1] (per-CHANNEL for K, per-TOKEN for V) from two-sided
+quantile thresholds, a ~1% fp16 dense-and-sparse outlier side store, and -- the
+feature KVQuant is named for -- a DATA-DRIVEN NON-UNIFORM codebook (NUQ "signposts")
+fit to the normalized body, one shared LUT per K / per V tensor, replacing uniform
+RTN levels.
 
-DOCUMENTED OMISSION: the full KVQuant uses non-uniform NUQ levels (sensitivity-
-weighted / Fisher k-means) and pre-RoPE quantization. NUQ and Fisher require
-offline calibration + a backward pass and are NOT isolatable at tensor level, so
-they are omitted here. This uniform+outlier form therefore UNDER-estimates the
-published KVQuant quality but captures the impactful dense-and-sparse behavior.
-Pre-RoPE quantization is also omitted (synthetic/dumped tensors are treated as-is).
+DOCUMENTED DELTAS (`deltas`): the published NUQ codebook is k-means *weighted by
+the diagonal Fisher information* (gradient-squares from a calibration backward
+pass). That sensitivity weighting is gradient/calibration-dependent and not
+isolatable at tensor level, so the codebook here is fit by UNWEIGHTED (MSE) Lloyd
+on the tensor at hand -- it recovers the non-uniform level placement but not the
+Fisher reweighting. Pre-RoPE key quantization is also omitted (synthetic/dumped
+tensors are consumed as-is). Both keep KVQuant honestly `approximate`.
 """
 
 from __future__ import annotations
@@ -22,16 +27,17 @@ from .base import Quantizer, is_passthrough_bits
 
 
 class KVQuant(Quantizer):
-    """Per-channel K / per-token V uniform RTN + top-p% fp16 sparse outliers."""
+    """Per-channel K / per-token V NUQ codebook + ~1% fp16 dense-and-sparse outliers."""
 
     name = "kvquant"
     fidelity = "approximate"
     deltas = {
-        "nuq": "Uniform RTN levels instead of KVQuant's non-uniform "
-        "Fisher-weighted NUQ codebooks (the feature it is named for); this "
-        "under-represents the published quality.",
-        "outliers": "~1% fp16 sparse outliers via per-axis quantile thresholds; "
-        "pre-RoPE quantization omitted.",
+        "nuq": "Non-uniform codebook fit by UNWEIGHTED (MSE) k-means/Lloyd on the "
+        "tensor at hand, rather than KVQuant's Fisher-sensitivity-weighted k-means "
+        "calibrated offline (Fisher needs gradients on a calibration set); recovers "
+        "the non-uniform level placement but not the sensitivity reweighting.",
+        "outliers": "~1% fp16 dense-and-sparse outliers via two-sided per-vector "
+        "quantile thresholds; pre-RoPE key quantization omitted.",
     }
 
     def __init__(
@@ -61,24 +67,39 @@ class KVQuant(Quantizer):
             return st
         D = body.shape[-1]
         bodyf = body.to(torch.float32)
+
+        # Per-vector affine normalization to [-1, 1] from two-sided quantile
+        # thresholds (per-CHANNEL for K via reduce_dim=-2, per-TOKEN for V via -1).
+        p = self.outlier_frac
+        if p > 0.0:
+            q_lo = torch.quantile(bodyf, p / 2.0, dim=reduce_dim, keepdim=True)
+            q_hi = torch.quantile(bodyf, 1.0 - p / 2.0, dim=reduce_dim, keepdim=True)
+        else:
+            q_lo = bodyf.amin(dim=reduce_dim, keepdim=True)
+            q_hi = bodyf.amax(dim=reduce_dim, keepdim=True)
+        offset = 0.5 * (q_hi + q_lo)
+        rng = (0.5 * (q_hi - q_lo)).clamp_min(1e-8)
+        x_norm = (bodyf - offset) / rng                     # ~[-1,1] for the kept mass
+
+        # Dense-and-sparse: the mass beyond [-1,1] is the sparse outlier set, kept in
+        # fp16 and EXCLUDED from the codebook fit; the dense path clamps to [-1,1].
         mask = None
         outlier_vals = None
-        Xd = bodyf
-        if self.outlier_frac > 0.0:
-            # threshold along the reduction axis (per-channel or per-token)
-            thr = torch.quantile(
-                bodyf.abs(), 1.0 - self.outlier_frac, dim=reduce_dim, keepdim=True
-            )
-            mask = bodyf.abs() >= thr
-            outlier_vals = bodyf[mask].to(torch.float16)  # sparse fp16 store (values)
-            Xd = bodyf.masked_fill(mask, 0.0)
+        if p > 0.0:
+            mask = x_norm.abs() > 1.0
+            outlier_vals = bodyf[mask].to(torch.float16)
+        x_norm = x_norm.clamp(-1.0, 1.0)
 
-        code, scale, zero = common.rtn_quant_asym(Xd, bits, dim=reduce_dim)
+        # NUQ: one shared non-uniform LUT per tensor, fit to the non-outlier body.
+        fit_vals = x_norm[~mask] if mask is not None else x_norm
+        centroids = common.nuq_codebook(fit_vals, bits)     # [2^bits], fp32
+        code = common.nuq_quantize(x_norm, centroids)       # nearest-signpost idx
+
         st["packed"] = common.pack_lowbit(code.to(torch.uint8), bits)
         st["numel_last"] = D
-        st["scale"] = scale.to(torch.float16)
-        st["zero"] = zero.to(torch.float16)
-        # sparse outlier store: boolean mask (packed to uint8) + fp16 values
+        st["offset"] = offset.to(torch.float16)
+        st["range"] = rng.to(torch.float16)
+        st["centroids"] = centroids.to(torch.float16)
         if mask is not None:
             st["mask_packed"] = common.pack_lowbit(mask.to(torch.uint8), 8)
             st["mask_numel"] = D
@@ -92,10 +113,10 @@ class KVQuant(Quantizer):
         if done is not None:
             return done
         bits = st["bits"]
-        code = common.unpack_lowbit(st["packed"], bits, st["numel_last"]).to(torch.float32)
-        body_hat = common.rtn_dequant(
-            code, st["scale"].to(torch.float32), st["zero"].to(torch.float32)
-        )
+        code = common.unpack_lowbit(st["packed"], bits, st["numel_last"]).to(torch.long)
+        centroids = st["centroids"].to(torch.float32)
+        body_hat = centroids[code]                          # un-normalized in [-1,1]
+        body_hat = body_hat * st["range"].to(torch.float32) + st["offset"].to(torch.float32)
         if st.get("mask_packed") is not None:
             mask = common.unpack_lowbit(
                 st["mask_packed"], 8, st["mask_numel"]
@@ -117,15 +138,15 @@ class KVQuant(Quantizer):
         return self._dequant_one(state["K"]), self._dequant_one(state["V"])
 
     def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:
-        # low-bit codes + aux (FP8 scale + FP16 zero) per group + sparse outlier
-        # overhead. Each kept fp16 outlier costs ~16 bits for the value plus an
-        # index; paper accounts ~+0.1-0.15 bits/elem at 1%.
+        # low-bit codes + per-group affine (fp16 offset + fp16 range) + a shared
+        # 2^bits-entry fp16 LUT amortized over the whole tile + sparse outliers
+        # (~16-bit value + ~16-bit index per kept element).
         def _bpe(X: torch.Tensor, bits: int, reduce_dim: int) -> float:
             D, T = X.shape[-1], X.shape[-2]
             group = common.group_for_reduce_dim(reduce_dim, D, T)
-            aux = common.rtn_aux_bits(group, 1)
-            # sparse: keep outlier_frac of elements at fp16 value + ~16-bit index
+            affine = common.aux_bits(2, group, 16.0)        # fp16 offset + fp16 range
+            lut = (1 << bits) * 16.0 / max(1, T * D)         # shared LUT, per tensor
             sparse = self.outlier_frac * 32.0
-            return bits + aux + sparse
+            return bits + affine + lut + sparse
 
         return 0.5 * (_bpe(K, self.k_bits, -2) + _bpe(V, self.v_bits, -1))

@@ -244,8 +244,55 @@ def rtn_quant_unsigned(
 
 
 # ===========================================================================
-# Lloyd-Max optimal scalar quantizer for a standard normal (TurboQuant)
+# 1-D Lloyd / k-means scalar quantizers
+#   _lloyd_1d            shared deterministic weighted-Lloyd core (grid + weights)
+#   lloyd_max_codebook  N(0,1)-optimal centroids        (TurboQuant)
+#   nuq_codebook        data-driven non-uniform LUT     (KVQuant NUQ signposts)
 # ===========================================================================
+def _lloyd_1d(
+    grid: torch.Tensor,
+    weights: torch.Tensor,
+    levels: int,
+    iters: int = 100,
+    atol: float = 1e-8,
+) -> torch.Tensor:
+    """Deterministic 1-D weighted Lloyd iteration over a fixed ``grid``.
+
+    Minimizes the ``weights``-weighted squared error of representing the mass on
+    ``grid`` by ``levels`` centroids. Init = the ``levels`` even quantiles of the
+    weighted CDF; then alternate nearest-centroid assignment (bucketize on the
+    midpoints) and weighted-mean update, with an empty-cluster guard (a centroid
+    claiming zero mass keeps its previous value) and an ``atol`` early stop. NO
+    randomness -> identical across runs for the same inputs. ``grid``/``weights``
+    must be 1-D, equal length, fp64; returns sorted fp64 centroids on grid.device.
+
+    Shared core of :func:`lloyd_max_codebook` (grid = dense linspace, weights =
+    N(0,1) pdf) and :func:`nuq_codebook` (grid = histogram centers, weights =
+    empirical counts).
+    """
+    dev = grid.device
+    cdf = torch.cumsum(weights, dim=0)
+    cdf = cdf / cdf[-1].clamp_min(1e-12)
+    qs = (torch.arange(levels, dtype=torch.float64, device=dev) + 0.5) / levels
+    idx = torch.searchsorted(cdf, qs.clamp(0.0, 1.0)).clamp(0, grid.numel() - 1)
+    centroids = grid[idx].clone()
+    for _ in range(iters):
+        bounds = 0.5 * (centroids[1:] + centroids[:-1])    # [levels-1]
+        assign = torch.bucketize(grid, bounds)             # [G] in [0, levels-1]
+        sums = torch.zeros(levels, dtype=torch.float64, device=dev).scatter_add_(
+            0, assign, grid * weights
+        )
+        cnts = torch.zeros(levels, dtype=torch.float64, device=dev).scatter_add_(
+            0, assign, weights
+        )
+        new = torch.where(cnts > 0, sums / cnts.clamp_min(1e-12), centroids)
+        if torch.allclose(new, centroids, atol=atol):
+            centroids = new
+            break
+        centroids = new
+    return torch.sort(centroids)[0]
+
+
 # Cache: bits -> centroids[2^bits] (fp32, cpu). Computed once, deterministically.
 _LLOYD_CACHE: Dict[int, torch.Tensor] = {}
 
@@ -261,25 +308,9 @@ def lloyd_max_codebook(bits: int) -> torch.Tensor:
     """
     if bits in _LLOYD_CACHE:
         return _LLOYD_CACHE[bits]
-    levels = 1 << bits
     grid = torch.linspace(-6.0, 6.0, 8192, dtype=torch.float64)
     w = torch.exp(-0.5 * grid * grid)                      # unnormalized N(0,1) pdf
-    cdf = torch.cumsum(w, dim=0)
-    cdf = cdf / cdf[-1]
-    qs = (torch.arange(levels, dtype=torch.float64) + 0.5) / levels
-    idx = torch.searchsorted(cdf, qs.clamp(0.0, 1.0)).clamp(0, grid.numel() - 1)
-    centroids = grid[idx].clone()
-    for _ in range(100):
-        bounds = 0.5 * (centroids[1:] + centroids[:-1])    # [levels-1]
-        assign = torch.bucketize(grid, bounds)             # [G] in [0, levels-1]
-        sums = torch.zeros(levels, dtype=torch.float64).scatter_add_(0, assign, grid * w)
-        cnts = torch.zeros(levels, dtype=torch.float64).scatter_add_(0, assign, w)
-        new = torch.where(cnts > 0, sums / cnts.clamp_min(1e-12), centroids)
-        if torch.allclose(new, centroids, atol=1e-8):
-            centroids = new
-            break
-        centroids = new
-    out = torch.sort(centroids)[0].to(torch.float32)
+    out = _lloyd_1d(grid, w, 1 << bits, iters=100).to(torch.float32)
     _LLOYD_CACHE[bits] = out
     return out
 
@@ -295,6 +326,49 @@ def lloyd_max_quantize(x: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch.
     bounds = 0.5 * (centroids[1:] + centroids[:-1])
     code = torch.bucketize(x.to(torch.float32), bounds)
     return code.to(torch.float32), centroids
+
+
+def nuq_codebook(
+    x: torch.Tensor, bits: int, nbins: int = 2048, iters: int = 50
+) -> torch.Tensor:
+    """Data-driven NON-UNIFORM codebook ("signposts") for KVQuant's NUQ.
+
+    Fits ``2**bits`` centroids to the empirical distribution of ``x`` via the
+    deterministic weighted-Lloyd core (:func:`_lloyd_1d`) over a fixed ``[-1, 1]``
+    histogram. This is the calibration-free, *unweighted*-k-means stand-in for
+    KVQuant's Fisher-sensitivity-weighted k-means: it recovers the NON-UNIFORM
+    level placement (the feature KVQuant is named for) but not the sensitivity
+    reweighting (which needs gradients on a calibration set -- a documented delta).
+
+    ``x`` is expected pre-normalized to ``[-1, 1]`` (per-vector affine, sparse
+    outliers already removed) so ONE shared LUT per tensor is meaningful -- matching
+    the reference's single-signpost-LUT-per-layer design. Deterministic: fixed grid,
+    quantile init, fixed iters, empty-cluster guard -> reproducible per device.
+    Returns sorted fp32 centroids of length ``2**bits`` on ``x.device``.
+    """
+    levels = 1 << bits
+    xf = x.detach().to(torch.float32).reshape(-1).clamp(-1.0, 1.0)
+    edges = torch.linspace(-1.0, 1.0, nbins + 1, device=xf.device, dtype=torch.float32)
+    grid = (0.5 * (edges[1:] + edges[:-1])).to(torch.float64)        # bin centers [nbins]
+    if xf.numel() == 0:                                              # degenerate: even spread
+        sel = torch.linspace(0, nbins - 1, levels).round().long()
+        return grid[sel].to(torch.float32).to(x.device)
+    assign = torch.bucketize(xf, edges[1:-1]).clamp(0, nbins - 1)    # [N] -> bin idx
+    weights = torch.zeros(nbins, dtype=torch.float64, device=xf.device)
+    weights.scatter_add_(0, assign, torch.ones_like(xf, dtype=torch.float64))
+    centroids = _lloyd_1d(grid, weights, levels, iters=iters)
+    return centroids.to(torch.float32).to(x.device)
+
+
+def nuq_quantize(x: torch.Tensor, centroids: torch.Tensor) -> torch.Tensor:
+    """Nearest-signpost assignment onto ``centroids`` (KVQuant NUQ round-to-pole).
+
+    Returns float codes in ``[0, len(centroids) - 1]`` via bucketize on the centroid
+    midpoints; dequant is ``centroids[code]``. The arbitrary-codebook analogue of
+    :func:`lloyd_max_quantize` (which uses the fixed Gaussian LUT).
+    """
+    bounds = 0.5 * (centroids[1:] + centroids[:-1])
+    return torch.bucketize(x.to(torch.float32), bounds).to(torch.float32)
 
 
 # ===========================================================================

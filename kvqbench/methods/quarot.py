@@ -1,9 +1,11 @@
 """kvqbench.methods.quarot — QuaRot (Hadamard rotation + RTN).
 
-Apply a normalized Walsh-Hadamard along head_dim (spreads per-channel outliers),
-then asymmetric RTN; store in the rotated frame and apply the inverse Hadamard
-(H is symmetric => its own inverse) after dequant. K uses per-channel RTN, V uses
-per-token RTN (KIVI-style axis roles). Sink/residual stay fp16.
+Apply a normalized Walsh-Hadamard along head_dim to BOTH K and V (spreads
+per-channel outliers), then asymmetric groupwise RTN over head_dim (group =
+head_dim = 128) with QuaRot's 0.95 clip ratio; store in the rotated frame and
+apply the inverse Hadamard (H is symmetric => its own inverse) after dequant.
+This matches QuaRot's KV scheme: head-wise Hadamard + per-(token, head) asymmetric
+RTN over head_dim for both K and V. Sink/residual stay fp16.
 
 Rotation addresses channel/direction outliers but not per-token magnitude variance.
 """
@@ -24,10 +26,12 @@ class QuaRot(Quantizer):
     name = "quarot"
     fidelity = "approximate"
     deltas = {
-        "axes": "Uses KIVI-style per-channel-K / per-token-V axes rather than "
-        "QuaRot's own KV-axis granularity scheme.",
-        "hadamard": "Deterministic Sylvester-Walsh Hadamard instead of a "
-        "randomized Hadamard rotation (numerically equivalent in expectation).",
+        "hadamard": "Deterministic Sylvester-Walsh Hadamard instead of QuaRot's "
+        "randomized fast-Hadamard kernel (equivalent in expectation for power-of-2 "
+        "head_dim).",
+        "scope": "Cache-only / tensor-level: the V Hadamard is applied directly to "
+        "the V tile (QuaRot fuses it offline into W_v/W_out), and the Q-side rotation "
+        "that cancels K's inside Q.K^T is not modeled (no attention-score interaction).",
     }
 
     def __init__(
@@ -94,9 +98,10 @@ class QuaRot(Quantizer):
         return self._join(st["sink"], body_hat, st["residual"])
 
     def quantize(self, K: torch.Tensor, V: torch.Tensor) -> Dict[str, Any]:
-        # K per-channel (dim=-2), V per-token (dim=-1) after rotation.
+        # QuaRot: head-wise Hadamard then asymmetric RTN groupwise over head_dim
+        # (reduce_dim=-1) for BOTH K and V -- one scale/zero per (token, head).
         return {
-            "K": self._quant_one(K, self.k_bits, reduce_dim=-2),
+            "K": self._quant_one(K, self.k_bits, reduce_dim=-1),
             "V": self._quant_one(V, self.v_bits, reduce_dim=-1),
         }
 
@@ -110,4 +115,4 @@ class QuaRot(Quantizer):
             aux = common.rtn_aux_bits(group, 1)
             return bits + aux
 
-        return 0.5 * (_bpe(K, self.k_bits, -2) + _bpe(V, self.v_bits, -1))
+        return 0.5 * (_bpe(K, self.k_bits, -1) + _bpe(V, self.v_bits, -1))

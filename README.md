@@ -47,8 +47,8 @@ below). Sources + simplifications for every method are in
 | `rtn_token`   | `RTNPerToken`   | per-token asym RTN           | per-token asym RTN           |   no     | faithful    | ~2.x   |
 | `rtn_channel` | `RTNPerChannel` | per-channel asym RTN         | per-channel asym RTN         |   no     | faithful    | ~2.x   |
 | `kivi`        | `KIVI`          | per-channel grouped          | per-token grouped            |   no     | faithful    | 2.1875 |
-| `quarot`      | `QuaRot`        | Hadamard(D) → RTN            | Hadamard(D) → RTN            |   yes    | approximate | ~2.x   |
-| `kvquant`     | `KVQuant`       | per-channel + top-1% fp16    | per-token + top-1% fp16      |   no     | approximate | ~2.4 (mixed) |
+| `quarot`      | `QuaRot`        | Hadamard(D) → RTN/head_dim   | Hadamard(D) → RTN/head_dim   |   yes    | approximate | ~2.19  |
+| `kvquant`     | `KVQuant`       | per-channel NUQ + 1% fp16    | per-token NUQ + 1% fp16      |   no     | approximate | ~2.3 (NUQ+sparse) |
 | `kvarn`       | `KVarN`         | Hadamard → VarN → per-row RTN | Hadamard → VarN → per-row RTN | yes    | faithful    | 2.25   |
 | `polarquant`  | `PolarQuant`    | per-pair polar (radius+angle) | per-token RTN               |   no     | approximate | ~k bits + V |
 | `turboquant`  | `TurboQuant`    | Hadamard → Lloyd-Max codebook | Hadamard → Lloyd-Max codebook | yes   | approximate | ~2.x   |
@@ -58,13 +58,15 @@ The fidelity tag and its `deltas` are first-class metadata on the `Quantizer` AB
 (`methods/base.py`) and appear in every run's `summary.json["method_fidelity"]`.
 The `approximate` methods carry concrete deltas (full text in `docs/PAPERS.md`):
 
-- **QuaRot** — uses KIVI-style per-channel-K / per-token-V axes rather than
-  QuaRot's own KV-axis granularity scheme; deterministic Sylvester–Walsh Hadamard
-  instead of a randomized rotation. (Its 0.95 asymmetric clip ratio matches the
-  paper.)
-- **KVQuant** — uniform RTN instead of the non-uniform Fisher-weighted **NUQ**
-  codebooks the method is named for (this **under-represents** its published
-  quality); ~1% fp16 sparse outliers; pre-RoPE quantization omitted.
+- **QuaRot** — deterministic Sylvester–Walsh Hadamard instead of QuaRot's
+  randomized fast-Hadamard kernel; cache-only, so the offline V-rotation fusion
+  (here applied directly to the V tile) and the Q-side rotation that cancels K's
+  inside Q·Kᵀ are not modeled. (Axes now match the paper: head-wise Hadamard on K
+  and V + asymmetric groupwise RTN over head_dim, group=128, 0.95 clip ratio.)
+- **KVQuant** — data-driven non-uniform **NUQ** codebook fit by unweighted (MSE)
+  Lloyd on the tensor at hand, in place of KVQuant's Fisher-sensitivity-weighted
+  k-means (Fisher needs gradients on a calibration set); ~1% fp16 dense-and-sparse
+  outliers; pre-RoPE quantization omitted.
 - **PolarQuant** — canonical method is K-only (V fp16); here V is quantized
   (per-token RTN) to join the bit-width sweep; omits the decode-time LUT.
 - **TurboQuant** — a deterministic Walsh–Hadamard rotation stands in for the
@@ -87,9 +89,11 @@ Conventions that affect accounting only:
   granularity ladder from coarsest to finest.
 - **KIVI** — grouped asymmetric RTN: per-channel for K (group along tokens),
   per-token for V (group along channels).
-- **QuaRot** — a Walsh–Hadamard rotation along head_dim spreads per-channel
-  outliers, then asymmetric RTN in the rotated frame (inverse applied on dequant).
-- **KVQuant** — uniform RTN plus a sparse fp16 outlier side-store (see deltas).
+- **QuaRot** — a Walsh–Hadamard rotation along head_dim (on both K and V) spreads
+  per-channel outliers, then asymmetric groupwise RTN over head_dim in the rotated
+  frame (inverse applied on dequant).
+- **KVQuant** — a data-driven non-uniform (NUQ) codebook over the per-vector
+  normalized body plus a sparse fp16 outlier side-store (see deltas).
 - **KVarN** — Hadamard rotation → dual-axis variance normalization (VarN, a
   Sinkhorn-like log-domain std balancing that equalizes per-token and per-channel
   variance) → asymmetric per-row RTN → scale absorption (folds the RTN scale/zero

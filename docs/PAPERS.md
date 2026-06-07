@@ -88,11 +88,14 @@ run's `summary.json["method_fidelity"]`.
   affine round-to-nearest at three granularities (`faithful`; no canonical paper).
 - **KIVI** — per-channel-K / per-token-V grouped asymmetric RTN (`faithful`).
   arXiv:2402.02750.
-- **QuaRot** — Walsh-Hadamard rotation along head_dim + RTN with a 0.95 clip ratio
-  (`approximate`: KIVI-style axes; deterministic Sylvester Hadamard).
-  arXiv:2404.00456.
-- **KVQuant** — uniform RTN + ~1% fp16 sparse outliers, approximating the
-  non-uniform Fisher-weighted NUQ method (`approximate`). arXiv:2401.18079.
+- **QuaRot** — head-wise Walsh-Hadamard along head_dim on K **and** V + asymmetric
+  groupwise RTN over head_dim (group=128) with a 0.95 clip ratio (`approximate`:
+  deterministic Sylvester Hadamard, and cache-only so the offline V-rotation fusion
+  and the Q-side rotation cancellation are not modeled). arXiv:2404.00456.
+- **KVQuant** — data-driven non-uniform (NUQ) codebook + ~1% fp16 dense-and-sparse
+  outliers, per-channel-K / per-token-V (`approximate`: unweighted-MSE codebook in
+  place of the Fisher-sensitivity-weighted k-means; pre-RoPE quant omitted).
+  arXiv:2401.18079.
 - **KVarN** — *Variance-Normalized KV-Cache Quantization Mitigates Error
   Accumulation in Reasoning Tasks*, Müller et al., Huawei CSL, arXiv:2606.03458
   (June 2026).

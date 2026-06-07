@@ -274,6 +274,115 @@ def test_varn_reduces_imbalance_and_invertible():
     return imb_before, imb_after
 
 
+# ===========================================================================
+# (e) 1-D Lloyd / NUQ codebooks -- numpy port of common._lloyd_1d /
+#     lloyd_max_codebook / nuq_codebook / nuq_quantize.
+#     np.searchsorted(b, x, side="left") == torch.bucketize(x, b, right=False).
+# ===========================================================================
+def lloyd_1d(grid, weights, levels, iters=100, atol=1e-8):
+    """Deterministic weighted 1-D Lloyd over a fixed grid. Port of common._lloyd_1d."""
+    grid = grid.astype(np.float64)
+    weights = weights.astype(np.float64)
+    cdf = np.cumsum(weights)
+    cdf = cdf / max(cdf[-1], 1e-12)
+    qs = (np.arange(levels, dtype=np.float64) + 0.5) / levels
+    idx = np.clip(np.searchsorted(cdf, np.clip(qs, 0.0, 1.0)), 0, grid.size - 1)
+    centroids = grid[idx].copy()
+    for _ in range(iters):
+        bounds = 0.5 * (centroids[1:] + centroids[:-1])
+        assign = np.searchsorted(bounds, grid, side="left")
+        sums = np.zeros(levels)
+        np.add.at(sums, assign, grid * weights)
+        cnts = np.zeros(levels)
+        np.add.at(cnts, assign, weights)
+        new = np.where(cnts > 0, sums / np.maximum(cnts, 1e-12), centroids)
+        if np.allclose(new, centroids, atol=atol):
+            centroids = new
+            break
+        centroids = new
+    return np.sort(centroids)
+
+
+def lloyd_max_codebook(bits):
+    """N(0,1)-optimal Lloyd-Max centroids. Port of common.lloyd_max_codebook."""
+    grid = np.linspace(-6.0, 6.0, 8192).astype(np.float64)
+    w = np.exp(-0.5 * grid * grid)
+    return lloyd_1d(grid, w, 1 << bits, iters=100).astype(np.float32)
+
+
+def nuq_codebook(x, bits, nbins=2048, iters=50):
+    """Data-driven non-uniform codebook. Port of common.nuq_codebook."""
+    levels = 1 << bits
+    xf = np.clip(x.astype(np.float32).reshape(-1), -1.0, 1.0)
+    edges = np.linspace(-1.0, 1.0, nbins + 1).astype(np.float32)
+    grid = 0.5 * (edges[1:] + edges[:-1])
+    if xf.size == 0:
+        sel = np.round(np.linspace(0, nbins - 1, levels)).astype(int)
+        return grid[sel].astype(np.float32)
+    assign = np.clip(np.searchsorted(edges[1:-1], xf, side="left"), 0, nbins - 1)
+    weights = np.zeros(nbins, dtype=np.float64)
+    np.add.at(weights, assign, 1.0)
+    return lloyd_1d(grid.astype(np.float64), weights, levels, iters=iters).astype(np.float32)
+
+
+def nuq_quantize(x, centroids):
+    """Nearest-signpost assignment. Port of common.nuq_quantize."""
+    bounds = 0.5 * (centroids[1:] + centroids[:-1])
+    return np.searchsorted(bounds, x.astype(np.float32), side="left")
+
+
+def uniform_quantize_unit(x, bits):
+    """Asymmetric uniform RTN over the fixed [-1,1] range -- the NUQ baseline."""
+    qmax = (1 << bits) - 1
+    scale = 2.0 / qmax
+    code = np.clip(np.round((x + 1.0) / scale), 0, qmax)
+    return -1.0 + code * scale
+
+
+def test_lloyd_max_known_centroids():
+    """(e1) Lloyd-Max N(0,1) 2-bit centroids match the textbook +/-0.4528,+/-1.510.
+
+    Pins ``common.lloyd_max_codebook`` so the ``_lloyd_1d`` refactor cannot have
+    perturbed TurboQuant's validated centroids.
+    """
+    cb = lloyd_max_codebook(2)
+    expected = np.array([-1.5104, -0.4528, 0.4528, 1.5104])
+    assert cb.shape == (4,), f"codebook shape {cb.shape}"
+    assert np.allclose(cb, expected, atol=5e-3), f"2-bit Lloyd-Max centroids {cb} != {expected}"
+    assert np.allclose(cb, -cb[::-1], atol=1e-3), "Lloyd-Max codebook not symmetric"
+    assert np.all(np.diff(cb) > 0), "codebook not strictly increasing"
+
+
+def test_nuq_roundtrip_monotonic_and_beats_uniform():
+    """(e2) NUQ codebook: deterministic, reconstruction MSE monotonically decreasing
+    in bits, and on a peaked distribution it beats a uniform [-1,1] quantizer at 2-bit."""
+    rng = np.random.default_rng(7)
+    x = np.concatenate(
+        [0.06 * rng.standard_normal(20000), 0.9 * rng.standard_normal(1000)]
+    )
+    x = np.clip(x / np.quantile(np.abs(x), 0.999), -1.0, 1.0)
+
+    cb_a = nuq_codebook(x, 2)
+    cb_b = nuq_codebook(x, 2)
+    assert np.array_equal(cb_a, cb_b), "NUQ codebook not deterministic"
+    assert cb_a.shape == (4,) and np.all(np.diff(cb_a) >= 0), "NUQ codebook shape/order"
+
+    prev = None
+    for bits in (2, 3, 4):
+        cb = nuq_codebook(x, bits)
+        xhat = cb[nuq_quantize(x, cb)]
+        mse = float(np.mean((x - xhat) ** 2))
+        if prev is not None:
+            assert mse <= prev + 1e-9, f"NUQ MSE not monotonic at {bits}-bit: {mse} > {prev}"
+        prev = mse
+
+    cb2 = nuq_codebook(x, 2)
+    nuq_mse = float(np.mean((x - cb2[nuq_quantize(x, cb2)]) ** 2))
+    uni_mse = float(np.mean((x - uniform_quantize_unit(x, 2)) ** 2))
+    assert nuq_mse < uni_mse, f"NUQ ({nuq_mse:.5f}) did not beat uniform ({uni_mse:.5f})"
+    return nuq_mse, uni_mse
+
+
 def _run_all():
     results = []
     tests = [
@@ -281,6 +390,8 @@ def _run_all():
         ("RTN round-trip <= scale/2", test_rtn_round_trip_maxerr_within_half_scale),
         ("pack/unpack lossless {2,4,8}", test_pack_unpack_lossless),
         ("VarN reduces imbalance + invertible", test_varn_reduces_imbalance_and_invertible),
+        ("Lloyd-Max 2-bit centroids pinned", test_lloyd_max_known_centroids),
+        ("NUQ monotonic + beats uniform", test_nuq_roundtrip_monotonic_and_beats_uniform),
     ]
     extra = {}
     for label, fn in tests:
@@ -288,6 +399,8 @@ def _run_all():
             out = fn()
             if label.startswith("VarN") and isinstance(out, tuple):
                 extra["varn"] = out
+            if label.startswith("NUQ") and isinstance(out, tuple):
+                extra["nuq"] = out
             results.append((label, True, None))
         except AssertionError as exc:
             results.append((label, False, str(exc)))
@@ -313,6 +426,9 @@ if __name__ == "__main__":
     if "varn" in extra:
         before, after = extra["varn"]
         print(f"  (VarN imbalance: {before:.4f} -> {after:.4f})")
+    if "nuq" in extra:
+        nuq_mse, uni_mse = extra["nuq"]
+        print(f"  (NUQ 2-bit MSE: {nuq_mse:.5f} vs uniform {uni_mse:.5f})")
     print("-" * 64)
     print(f"  {n_pass}/{len(results)} checks passed")
     print("=" * 64)
