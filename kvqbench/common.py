@@ -15,7 +15,7 @@ Round-to-nearest (asymmetric affine)
     rtn_quant_asym(x, bits, dim) -> (code, scale, zero)
     rtn_dequant(code, scale, zero)
 Variance normalization (VarN / Sinkhorn) -- ported byte-exact from
-reference_source/sinkhorn.py
+methods/kvarn/reference/sinkhorn.py
     variance_normalize(M, iters=16)  accepts [R,C] or batched [N,R,C]
 Metrics
     mse, relative_l2, mag_dir_decompose, cosine_drift,
@@ -32,7 +32,7 @@ from typing import List, Optional, Sequence, Tuple, Union
 import torch
 
 # ---------------------------------------------------------------------------
-# Constants ported verbatim from reference_source/sinkhorn.py
+# Constants ported verbatim from methods/kvarn/reference/sinkhorn.py
 # ---------------------------------------------------------------------------
 _DEFAULT_ITERATIONS = 16
 _CLIP_STD_MIN = 1e-3
@@ -105,7 +105,7 @@ def apply_hadamard(x: torch.Tensor, H: Optional[torch.Tensor] = None) -> torch.T
 
 
 # ===========================================================================
-# Low-bit packing  (matches reference_source kvarn_store/_pack_lowbit)
+# Low-bit packing  (matches methods/kvarn/reference kvarn_store/_pack_lowbit)
 # ===========================================================================
 def pack_lowbit(q: torch.Tensor, bits: int) -> torch.Tensor:
     """Pack ``bits``-bit unsigned integer codes into uint8.
@@ -253,7 +253,7 @@ def variance_normalize(
     Accepts a single tile ``[R, C]`` OR a batch ``[N, R, C]`` (balances the last
     two axes per-N). The invariant ``balanced == M / s_col / s_row`` holds.
 
-    Faithful to ``reference_source/sinkhorn.py``:
+    Faithful to ``methods/kvarn/reference/sinkhorn.py``:
       * log space, accumulating ``log(std)`` (sample std, ddof=1);
       * COLUMN pass first, then ROW pass, 16 iters by default;
       * ``cur`` recomputed from the ORIGINAL ``M`` each sub-step;

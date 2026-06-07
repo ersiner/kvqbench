@@ -18,7 +18,7 @@
 - Fetch method: `curl` against `raw.githubusercontent.com/.../main/<path>` (all HTTP 200).
   The `WebFetch` summarizer hallucinated a generic vLLM file listing and reported the wrong root
   paths; `curl` + GitHub API gave the ground truth used here. All 8 files are Apache-2.0 Python,
-  saved byte-for-byte under `reference_source/`. **Nothing reconstructed from SPEC** — this is the
+  saved byte-for-byte under `methods/kvarn/reference/`. **Nothing reconstructed from SPEC** — this is the
   real shipped code. (SPEC at `/Users/ersiner/dev/ai/qbench/kvqbench/SPEC.txt` agrees with it.)
 - NOT a separate file: there is **no standalone packing util**. Packing/unpacking lives inside
   `kvarn_store.py` (`_pack_4bit`, `_pack_lowbit`) and `kvarn_decode.py` (`_unpack_4bit`).

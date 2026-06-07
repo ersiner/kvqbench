@@ -9,7 +9,7 @@ Muller, Bich, Boretti, Chang, Zhuang, Cavigelli — Huawei CSL), implemented as
 - **Total GPU cost:** ≈ **$1.03** (~1.5 h of a secure-cloud 4090, almost all of it iteration/debug).
 - **Reference port:** the proposed method is ported from the **actual shipped `huawei-csl/KVarN`
   source** (a vLLM fork; `sinkhorn.py`, `kvarn_store.py`, `kvarn_decode.py`), vendored under
-  `kvqbench/reference_source/` and cross-checked byte-for-byte (VarN clamps `std∈[1e-3,1e3]`,
+  `kvqbench/methods/kvarn/reference/` and cross-checked byte-for-byte (VarN clamps `std∈[1e-3,1e3]`,
   `log-scale∈[-0.3,10.0]`, 16 iters, column-then-row, best-so-far).
 
 ## Scope: what is and isn't reproduced
@@ -144,4 +144,4 @@ python3 scripts/runpod_ctl.py terminate <POD_ID>
 ```
 
 Results land in `results/` (`exp{1-4}_{synthetic,real}.json`, `summary_{synthetic,real}.json`,
-and the four PNGs). Figures: `kvqbench/reference_source/NOTES.md` documents the exact ported algorithm.
+and the four PNGs). Figures: `kvqbench/methods/kvarn/reference/NOTES.md` documents the exact ported algorithm.

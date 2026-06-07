@@ -6,7 +6,7 @@ Python 3.14). It deliberately mirrors the exact conventions of:
 
   * ``kvqbench/common.py``         (Hadamard, pack/unpack, VarN/sinkhorn)
   * ``kvqbench/methods/kvarn.py``  (asymmetric per-row RTN, scale absorption)
-  * ``kvqbench/reference_source/sinkhorn.py`` (byte-exact VarN algorithm)
+  * ``kvqbench/methods/kvarn/reference/sinkhorn.py`` (byte-exact VarN algorithm)
 
 Each test asserts an algebraic invariant the GPU code relies on. The real
 torch/CUDA smoke test runs later on the RunPod 4090; this is the cheap pre-flight.
@@ -29,7 +29,7 @@ import math
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# Constants ported verbatim from reference_source/sinkhorn.py & common.py
+# Constants ported verbatim from methods/kvarn/reference/sinkhorn.py & common.py
 # ---------------------------------------------------------------------------
 _DEFAULT_ITERATIONS = 16
 _CLIP_STD_MIN = 1e-3

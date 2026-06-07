@@ -12,7 +12,7 @@ K tile orientation [D, group] (channels x tokens): absorb into per-channel axis.
 V tile orientation [group, D] (tokens x channels): absorb into per-token axis.
 Both quantize per-row of their own oriented tile.
 
-Faithful to reference_source/{sinkhorn,kvarn_store,kvarn_decode}.py. All tiles
+Faithful to methods/kvarn/reference/{sinkhorn,kvarn_store,kvarn_decode}.py. All tiles
 across batch/head/token-group are stacked into one batched VarN call (no python
 loop over tiles). Sink/residual tokens stay fp16.
 """
