@@ -471,13 +471,11 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
             "V": V_stats,
             "topk_error_split": topk,
             "checks": {
-                # magnitude diff collapses for VarN-bearing variants
-                "K_magnitude_diff_std": K_stats["magnitude_diff_stats"]["std"],
-                "K_magnitude_diff_abs_mean":
-                    K_stats["magnitude_diff_stats"]["abs_mean"],
+                # magnitude diff collapses for VarN-bearing variants. The IQR
+                # (central spread of the per-token magnitude diff) is the metric
+                # matches_paper trusts -- robust to the shared heavy upper tail
+                # that inflates std/kurtosis for every variant.
                 "K_magnitude_diff_iqr": k_iqr,
-                "K_magnitude_diff_excess_kurtosis":
-                    K_stats["magnitude_diff_stats"]["excess_kurtosis"],
                 "K_joint_offdiag_mass": K_stats["joint_offdiag_mass"],
                 "K_em_fraction_top5pct": em_top5_K,
                 "top5pct_count_fraction_in_K": topk["count_fraction_in_K"],

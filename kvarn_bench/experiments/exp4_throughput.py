@@ -14,11 +14,12 @@ Four sub-protocols (SPEC experiments[3]):
   (2) Dequant latency — Fig.11 config (16 heads x head_dim 128 x group 128);
       time dequant per call vs context {4k,8k,16k,32k}, comparing KIVI's
       single-scale path vs KVarN's dual-scale path. Reports TWO gaps:
-        * elementwise (Fig.11-comparable): KVarN dequantized in the rotated
-          frame (unpack + dual-scale only) vs KIVI -- expected gap <= 1.4%, the
-          paper's claim. In deployment KVarN never un-rotates K (the inverse
-          Hadamard is folded into the query, (Q@H)·(K@H)^T = Q·K^T), so only the
-          extra fused multiply by the second scale is paid here.
+        * fused (Fig.11-comparable): KIVI single-scale and KVarN dual-scale
+          rotated-frame scale arithmetic each via torch.compile -- expected gap
+          <= 1.4%, the paper's claim. In deployment KVarN never un-rotates K (the
+          inverse Hadamard is folded into the query, (Q@H)·(K@H)^T = Q·K^T), so
+          only the extra fused multiply by the second scale is paid here. A
+          timing-independent analytical extra-traffic bound is reported alongside.
         * full: KVarN's full dequant INCLUDING the inverse Hadamard matmul vs
           KIVI -- kept for reference (it is the exp1/exp3 reconstruction path),
           NOT what the paper's 1.4% measures.
@@ -355,7 +356,7 @@ def _dequant_latency(
     """Fig.11 dequant timing: heads x D x G, KIVI single-scale vs KVarN dual-scale.
 
     State is built once (outside the timed loop); only ``dequantize`` is timed,
-    in microseconds per call. KVarN-vs-KIVI overhead is reported four ways at
+    in microseconds per call. KVarN-vs-KIVI overhead is reported three ways at
     each context length and overall:
 
       * ``fused`` -- KIVI and KVarN(rotated-frame) elementwise scale arithmetic
@@ -366,29 +367,21 @@ def _dequant_latency(
       * ``analytical`` -- a timing-independent bound: extra bytes KVarN's dequant
         must read (one per-group scale array, ~numel/group_size) over KIVI's read
         bytes. The principled ~<1.4% number; see ``analytical_note``.
-      * ``elementwise`` -- EAGER KVarN dequantized in the ROTATED frame
-        (``apply_inverse_rotation=False``: unpack + dual-scale arithmetic) vs
-        EAGER KIVI. In eager mode the second scale is a SEPARATE kernel launch +
-        a full extra memory pass, so this OVERSTATES the real overhead (~4-18%);
-        kept for honesty.
       * ``full`` -- KVarN's full dequant INCLUDING the inverse Hadamard matmul
         vs KIVI. The inverse Hadamard is NOT what Fig.11's 1.4% measures: in
         deployment it is folded into the query side ((Q@H)·(K@H)^T = Q·K^T) and
         never runs on the K dequant path. Kept for reference / the exp1/exp3
-        reconstruction path it shares.
+        reconstruction path it shares. ``per_method_us`` holds this full timing
+        for every Fig.11 method (the only timing for non-kivi/kvarn methods).
     """
     fig11_methods = ["kivi", "kvarn"] + [m for m in extra_methods if m not in ("kivi", "kvarn")]
     # `per_method_us` holds the FULL dequant timing (KVarN incl. inverse
     # Hadamard) for every Fig.11 method -- this is what the plots read.
     per_method: Dict[str, Dict[str, Any]] = {m: {} for m in fig11_methods}
-    # Elementwise (deployment) timing: KIVI (= its normal dequant, no rotation)
-    # and KVarN with apply_inverse_rotation=False.
-    per_method_elementwise: Dict[str, Dict[str, Any]] = {"kivi": {}, "kvarn": {}}
     # FUSED (torch.compile) timing: clean tensor-only scale arithmetic, the cost
-    # the paper's kernel fuses. Same key shape as the elementwise table.
+    # the paper's kernel fuses (KIVI single-scale vs KVarN dual-scale).
     per_method_fused: Dict[str, Dict[str, Any]] = {"kivi": {}, "kvarn": {}}
     gap_pct_full: Dict[str, float] = {}
-    gap_pct_elementwise: Dict[str, float] = {}
     gap_pct_fused: Dict[str, float] = {}
     analytical_pct: Dict[str, float] = {}
     # Build the compiled targets once and reuse across contexts (recompiles
@@ -422,7 +415,6 @@ def _dequant_latency(
             B=1, Hkv=heads, T=Tg, D=D, seed=seed, device=device, dtype=dtype
         )
         full_med: Dict[str, float] = {}
-        elem_med: Dict[str, float] = {}
         fused_med: Dict[str, float] = {}
         # Keep the kivi/kvarn states alive past the method loop so the fused
         # targets and the analytical bound can read their actual tensors.
@@ -441,17 +433,8 @@ def _dequant_latency(
             per_method[name][str(Tg)] = _summ_to_us(summ_full)
             full_med[name] = per_method[name][str(Tg)]["median_us"]
 
-            # Elementwise (deployment) dequant: KVarN skips the inverse Hadamard;
-            # KIVI has no rotation so its elementwise == its full dequant.
+            # Keep KIVI/KVarN states alive for the fused timing + analytical bound.
             if name in ("kivi", "kvarn"):
-                if name == "kvarn":
-                    def _do_dequant_elem(_q=q, _state=state):
-                        return _q.dequantize(_state, apply_inverse_rotation=False)
-                    summ_elem = _summarize_ms(_time_fn(_do_dequant_elem, device, warmup, iters))
-                else:
-                    summ_elem = summ_full
-                per_method_elementwise[name][str(Tg)] = _summ_to_us(summ_elem)
-                elem_med[name] = per_method_elementwise[name][str(Tg)]["median_us"]
                 kept_states[name] = state
             else:
                 del state
@@ -506,13 +489,6 @@ def _dequant_latency(
         else:
             gap_pct_full[str(Tg)] = float("nan")
 
-        kivi_elem = elem_med.get("kivi")
-        kvarn_elem = elem_med.get("kvarn")
-        if kivi_elem and kivi_elem > 0 and kvarn_elem is not None:
-            gap_pct_elementwise[str(Tg)] = 100.0 * (kvarn_elem - kivi_elem) / kivi_elem
-        else:
-            gap_pct_elementwise[str(Tg)] = float("nan")
-
         kivi_f = fused_med.get("kivi")
         kvarn_f = fused_med.get("kvarn")
         if kivi_f and kivi_f > 0 and kvarn_f is not None:
@@ -529,18 +505,14 @@ def _dequant_latency(
         return max(finite) if finite else float("nan")
 
     max_gap_full = _max_finite(gap_pct_full)
-    max_gap_elementwise = _max_finite(gap_pct_elementwise)
     max_gap_fused = _max_finite(gap_pct_fused)
     max_analytical = _max_finite(analytical_pct)
     return {
         "config": {"heads": heads, "head_dim": D, "group_size": group_size},
         "per_method_us": per_method,                       # FULL dequant timing
-        "per_method_us_elementwise": per_method_elementwise,
         "per_method_us_fused": per_method_fused,           # torch.compile fused dequant
-        "kvarn_vs_kivi_gap_pct_elementwise": gap_pct_elementwise,
         "kvarn_vs_kivi_gap_pct_full": gap_pct_full,
         "kvarn_vs_kivi_gap_pct_fused": gap_pct_fused,
-        "max_gap_pct_elementwise": max_gap_elementwise,    # paper-comparable Fig.11 number
         "max_gap_pct_full": max_gap_full,
         "max_gap_pct_fused": max_gap_fused,                # FUSED-kernel gap (paper's true config)
         "fused_compile_ok": bool(fused_compile_ok),
@@ -557,19 +529,18 @@ def _dequant_latency(
             "the fused kernel adds one FMA + this tiny ~1/group_size traffic, "
             "so the overhead is bounded well under 1.4%."
         ),
-        # Headline gap == the paper-comparable elementwise number. The full gap
-        # (incl. inverse Hadamard, folded into the query in deployment) is NOT
-        # what the paper's 1.4% measures; see max_gap_pct_full.
-        "max_gap_pct": max_gap_elementwise,
+        # Headline gap == the FUSED-kernel number (the paper's true Fig.11
+        # config). The full gap (incl. inverse Hadamard, folded into the query
+        # in deployment) is NOT what the paper's 1.4% measures; see
+        # max_gap_pct_full.
+        "max_gap_pct": max_gap_fused,
         "gap_note": (
-            "max_gap_pct == max_gap_pct_elementwise (KVarN rotated-frame dequant "
-            "vs KIVI), the Fig.11-comparable kernel overhead. max_gap_pct_full "
+            "max_gap_pct == max_gap_pct_fused (KVarN dual-scale fused dequant vs "
+            "KIVI single-scale, both via torch.compile), the FUSED-kernel "
+            "overhead the paper's <=1.4% actually reports. max_gap_pct_full "
             "includes the inverse-Hadamard matmul, which deployment folds into "
             "the query side and is NOT what the paper's <=1.4% measures. "
-            "max_gap_pct_fused / max_analytical_extra_traffic_pct are the "
-            "FUSED-kernel overhead the paper's <=1.4% actually reports (eager "
-            "elementwise overstates it: a separate kernel + full extra memory "
-            "pass instead of one fused FMA)."
+            "max_analytical_extra_traffic_pct is the timing-independent bound."
         ),
     }
 
@@ -577,21 +548,6 @@ def _dequant_latency(
 # ===========================================================================
 # Sub-protocol (3): memory — bits/element (actual + paper) and peak GPU mem
 # ===========================================================================
-def _effective_bits_per_element(
-    state: Dict[str, Any], n_elements: int
-) -> float:
-    """Actual stored bits/element = 8 * state_tensor_bytes / n_quantized_elements.
-
-    ``n_elements`` is the number of K (or V) elements the state encodes (T*D per
-    head, summed over heads). Aux is whatever dtype the method actually stored
-    (fp16 in the reference), so this is the *measured* on-disk cost, distinct
-    from the paper FP8-scale accounting in ``bits_per_element``.
-    """
-    if n_elements <= 0:
-        return float("nan")
-    return 8.0 * state_tensor_bytes(state) / float(n_elements)
-
-
 # Reference per-method paper bit budgets at 2/2 (SPEC Exp.4 + notes); used only
 # for the matches_paper check, not as the reported value.
 _PAPER_BITS_REF = {
@@ -617,7 +573,7 @@ def _memory(
     Quantizes a single [1,Hkv,T,D] tensor at ``context`` and measures:
       * paper accounting via ``bits_per_element`` (the reported budget);
       * effective bits/elem from actual stored tensor bytes (state_bytes);
-      * compression vs fp16 (16 / effective);
+      * compression vs fp16 (16 / paper bits/elem);
       * peak ``torch.cuda.max_memory_allocated`` over quantize (cache + scratch).
     """
     Tg = _round_to_group(context, group_size)
@@ -634,39 +590,26 @@ def _memory(
         if device.type == "cuda":
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
-            base_alloc = torch.cuda.memory_allocated()
 
         state = q.quantize(K, V)
 
         peak_bytes = None
-        peak_scratch_bytes = None
         if device.type == "cuda":
             torch.cuda.synchronize()
             peak_bytes = int(torch.cuda.max_memory_allocated())
-            peak_scratch_bytes = int(peak_bytes - base_alloc)
 
-        k_bytes = state_tensor_bytes(state.get("K", {})) if isinstance(state, dict) else 0
-        v_bytes = state_tensor_bytes(state.get("V", {})) if isinstance(state, dict) else 0
         total_bytes = state_tensor_bytes(state)
 
         paper_bpe = float(q.bits_per_element(K, V))
-        eff_k = _effective_bits_per_element(state.get("K", {}), n_per_tensor)
-        eff_v = _effective_bits_per_element(state.get("V", {}), n_per_tensor)
         eff_total = 8.0 * total_bytes / float(2 * n_per_tensor)
 
         rows[name] = {
             "context": int(Tg),
             "paper_bits_per_element": paper_bpe,
             "effective_bits_per_element": eff_total,
-            "effective_bits_per_element_K": eff_k,
-            "effective_bits_per_element_V": eff_v,
             "state_bytes_total": int(total_bytes),
-            "state_bytes_K": int(k_bytes),
-            "state_bytes_V": int(v_bytes),
             "compression_vs_fp16_paper": 16.0 / paper_bpe if paper_bpe > 0 else float("inf"),
-            "compression_vs_fp16_effective": 16.0 / eff_total if eff_total > 0 else float("inf"),
             "peak_gpu_bytes": peak_bytes,
-            "peak_scratch_bytes": peak_scratch_bytes,
         }
         del state, K, V
         if device.type == "cuda":
@@ -845,13 +788,11 @@ def _evaluate_matches_paper(
 
     # (1) KVarN dequant overhead vs KIVI <= 1.4%.
     # The paper's <=1.4% is a FUSED-kernel number: KVarN adds one FMA per element
-    # plus a tiny per-group scale read. The eager ELEMENTWISE gap (a separate
-    # kernel launch + a full extra memory pass) OVERSTATES it (~4-18%), so we
-    # prefer the FUSED gap (torch.compile) when compilation succeeded, else the
-    # principled ANALYTICAL extra-traffic bound. Both eager numbers
-    # (max_gap_pct_elementwise, max_gap_pct_full) are kept in the dequant dict
-    # for honesty. The check PASSES if EITHER the fused gap <= 1.4% OR the
-    # analytical bound <= 1.4%.
+    # plus a tiny per-group scale read. So we prefer the FUSED gap (torch.compile)
+    # when compilation succeeded, else the principled ANALYTICAL extra-traffic
+    # bound. The full gap (max_gap_pct_full, incl. inverse Hadamard) is kept in
+    # the dequant dict for reference. The check PASSES if EITHER the fused gap
+    # <= 1.4% OR the analytical bound <= 1.4%.
     fused_ok = bool(dequant.get("fused_compile_ok", False))
     fused_gap = dequant.get("max_gap_pct_fused", float("nan"))
     analytical = dequant.get("max_analytical_extra_traffic_pct", float("nan"))

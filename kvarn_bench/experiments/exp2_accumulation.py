@@ -29,7 +29,7 @@ ACCUMULATED regime (pseudo-decode)
 
 At each log-spaced eval step ``t`` we compute the reference ``a_ref`` (fp16) and
 the quantized ``a_q``; metrics vs context length t:
-  * full attention-output MAE ``|a_q - a_ref|``, MSE, cosine drift;
+  * full attention-output MAE ``|a_q - a_ref|``;
   * ``mae_konly``: attention drift with K quantized but V fp16 (isolates the
     attention-WEIGHT error);
   * ``logit_mse``: ``mean(|q.K^T - q.Kq^T|^2)`` — the pure K-driven score
@@ -319,7 +319,7 @@ def _drift_at(
     fp16 cache, ``a_q`` over the FULL quantized cache; metrics are averaged over
     heads. Returns a dict of per-step scalars:
 
-      mae, mse, cos_drift : full attention-output drift (K and V quantized).
+      mae                 : full attention-output drift (K and V quantized).
       mae_konly           : K-only drift (quantized K, fp16 V) — isolates the
                             attention-WEIGHT error the paper's headline targets
                             (">98% of top-5% errors lie in K").
@@ -338,15 +338,13 @@ def _drift_at(
     lq = (qf @ K_cache.to(torch.float32).transpose(-1, -2)).squeeze(1)
     return {
         "mae": float(diff.abs().mean().item()),
-        "mse": float((diff * diff).mean().item()),
-        "cos_drift": float(common.cosine_drift(a_q, a_ref).mean().item()),
         "mae_konly": float(diff_k.abs().mean().item()),
         "logit_mse": float(((lref - lq) ** 2).mean().item()),
     }
 
 
 def _curve_dict() -> Dict[str, List[float]]:
-    return {"mae": [], "mse": [], "cos_drift": [], "mae_konly": [], "logit_mse": []}
+    return {"mae": [], "mae_konly": [], "logit_mse": []}
 
 
 def _static_curve(

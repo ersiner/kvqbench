@@ -215,14 +215,14 @@ def _summary_exp2(res: Dict[str, Any]) -> None:
 
 def _summary_exp3(res: Dict[str, Any]) -> None:
     stats = res.get("stats", {})
-    headers = ["variant", "K_magdiff_std", "K_offdiag_mass", "K_EM/ET@top5%",
+    headers = ["variant", "K_magdiff_iqr", "K_offdiag_mass", "K_EM/ET@top5%",
                "top5%_in_K"]
     rows: List[List[Any]] = []
     for vname, blk in stats.items():
         checks = blk.get("checks", {}) if isinstance(blk, dict) else {}
         rows.append([
             vname,
-            checks.get("K_magnitude_diff_std"),
+            checks.get("K_magnitude_diff_iqr"),
             checks.get("K_joint_offdiag_mass"),
             checks.get("K_em_fraction_top5pct"),
             checks.get("top5pct_count_fraction_in_K"),
@@ -258,16 +258,17 @@ def _summary_exp4(res: Dict[str, Any]) -> None:
     _print_table("Exp4 — memory / bits-per-element", headers, rows)
 
     # dequant KIVI-vs-KVarN gap: exp4 reports per-context dicts plus two scalars.
-    # The headline "<=1.4%" number is the ELEMENTWISE gap (KVarN rotated-frame
-    # dequant vs KIVI); max_gap_pct aliases it. The full gap (incl. the inverse
-    # Hadamard, folded into the query in deployment) is shown for reference only.
+    # The headline "<=1.4%" number is the FUSED gap (KVarN dual-scale fused
+    # dequant vs KIVI single-scale, both via torch.compile); max_gap_pct aliases
+    # it. The full gap (incl. the inverse Hadamard, folded into the query in
+    # deployment) is shown for reference only.
     deq = res.get("dequant_latency", {})
-    gap = _safe(deq, "max_gap_pct_elementwise")
+    gap = _safe(deq, "max_gap_pct_fused")
     if not isinstance(gap, (int, float)):
         gap = _safe(deq, "max_gap_pct")  # back-compat fallback
     gap_full = _safe(deq, "max_gap_pct_full")
     print()
-    print("  dequant KVarN-vs-KIVI max gap (elementwise, Fig.11): " + _fmt(gap) +
+    print("  dequant KVarN-vs-KIVI max gap (fused, Fig.11): " + _fmt(gap) +
           ("%" if isinstance(gap, (int, float)) else ""))
     print("  dequant KVarN-vs-KIVI max gap (full, incl. inverse Hadamard): " +
           _fmt(gap_full) + ("%" if isinstance(gap_full, (int, float)) else ""))

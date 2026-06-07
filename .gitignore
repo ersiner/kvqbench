@@ -7,8 +7,13 @@ results/*.csv
 results/*.log
 results/DONE
 .venv/
+
+# secrets / credentials — NEVER commit
 remote/id_ed25519*
 *.key
+**/RUNPOD_API_KEY
+*_API_KEY
+.runpod_key
 
 # internal analysis docs (not part of the benchmark deliverable)
 DIFF_REPORT.md

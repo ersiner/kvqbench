@@ -120,26 +120,18 @@ def _per_tensor_metrics(ref: torch.Tensor, approx: torch.Tensor) -> Dict[str, An
 
     # per-token relative L2: reduce over head_dim (last axis); mean over tokens.
     rl2_token = common.relative_l2(r, a, dim=-1)          # [B,Hkv,Tbody]
-    # per-channel relative L2: reduce over seq_len (dim=-2); mean over channels.
-    rl2_channel = common.relative_l2(r, a, dim=-2)        # [B,Hkv,D]
 
-    E_M, E_D, E_T = common.mag_dir_decompose(r, a)        # each [B,Hkv,Tbody]
+    E_M, _, E_T = common.mag_dir_decompose(r, a)          # each [B,Hkv,Tbody]
     em_frac = common.em_fraction_at_quantiles(E_M, E_T, QUANTILES)
 
-    eps = 1e-30
     sumEM = float(E_M.sum().item())
-    sumED = float(E_D.sum().item())
     sumET = float(E_T.sum().item())
 
     return {
         "mse": m,
         "rel_l2_per_token_mean": float(rl2_token.mean().item()),
-        "rel_l2_per_channel_mean": float(rl2_channel.mean().item()),
-        "rel_l2_per_token_p99": float(torch.quantile(rl2_token.reshape(-1), 0.99).item()),
         "E_M_sum": sumEM,
-        "E_D_sum": sumED,
         "E_T_sum": sumET,
-        "E_M_over_E_T_overall": sumEM / max(sumET, eps),
         # E_M/E_T fraction at top error quantiles, keyed by percent string.
         "em_fraction_at_quantiles": {f"{q*100:g}%": em_frac[q] for q in QUANTILES},
     }
