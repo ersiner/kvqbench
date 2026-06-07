@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import platform
+import subprocess
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,46 +40,82 @@ _REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-import torch  # noqa: E402  (after sys.path tweak)
+# NOTE: ``torch`` and the ``kvarn_bench.experiments`` runner registry are
+# imported LAZILY (inside the functions / code path that actually run
+# experiments), so this module stays importable — and ``--help`` /
+# ``--report-only`` stay usable — on a machine without torch installed.
 
-from kvarn_bench.experiments import (  # noqa: E402
-    exp1_reconstruction,
-    exp2_accumulation,
-    exp3_outliers,
-    exp4_throughput,
-)
+# Valid experiment ids (kept torch-free so argparse / report-only never touch
+# the experiments package). The id -> runner mapping is built lazily inside
+# main()'s experiment-run branch (see _experiment_registry()).
+EXPERIMENT_IDS: Tuple[int, ...] = (1, 2, 3, 4)
 
 
-# ---------------------------------------------------------------------------
-# Experiment registry: id -> (module, label, run_callable)
-# ---------------------------------------------------------------------------
-EXPERIMENTS: Dict[int, Tuple[str, Callable[..., Dict[str, Any]]]] = {
-    1: ("exp1_reconstruction", exp1_reconstruction.run),
-    2: ("exp2_accumulation", exp2_accumulation.run),
-    3: ("exp3_outliers", exp3_outliers.run),
-    4: ("exp4_throughput", exp4_throughput.run),
-}
+def _experiment_registry() -> Dict[int, Tuple[str, Callable[..., Dict[str, Any]]]]:
+    """Build the id -> (module label, run callable) registry.
+
+    Imported here (not at module top) because ``kvarn_bench.experiments`` pulls
+    in torch transitively; only the experiment-RUN path needs it.
+    """
+    from kvarn_bench.experiments import (
+        exp1_reconstruction,
+        exp2_accumulation,
+        exp3_outliers,
+        exp4_throughput,
+    )
+
+    return {
+        1: ("exp1_reconstruction", exp1_reconstruction.run),
+        2: ("exp2_accumulation", exp2_accumulation.run),
+        3: ("exp3_outliers", exp3_outliers.run),
+        4: ("exp4_throughput", exp4_throughput.run),
+    }
 
 
 # ---------------------------------------------------------------------------
 # Device / environment helpers
 # ---------------------------------------------------------------------------
-def resolve_device(spec: str) -> torch.device:
+def resolve_device(spec: str):
     """Resolve ``--device`` ('auto' | 'cuda' | 'cpu' | 'cuda:N')."""
+    import torch
     if spec == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.device(spec)
 
 
-def environment_info(device: torch.device) -> Dict[str, Any]:
+def environment_info(device) -> Dict[str, Any]:
     """Capture a small, JSON-serializable environment fingerprint."""
+    import torch
     info: Dict[str, Any] = {
+        "pid": os.getpid(),
         "python": platform.python_version(),
         "platform": platform.platform(),
         "torch": torch.__version__,
         "cuda_available": bool(torch.cuda.is_available()),
         "device": str(device),
     }
+    # Best-effort nvidia-smi probe; CPU / no-nvidia-smi runs must never break.
+    try:
+        smi = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
+             "--format=csv,noheader"],
+            text=True, timeout=10,
+        ).strip()
+        info["nvidia_smi"] = smi
+        # Driver version is the trailing CSV field of the first line; parse it
+        # out when the format is as expected, else leave it in nvidia_smi.
+        first = smi.splitlines()[0] if smi else ""
+        parts = [p.strip() for p in first.split(",")]
+        if len(parts) >= 3:
+            info["driver_version"] = parts[-1]
+    except Exception as exc:  # pragma: no cover - env dependent
+        info["nvidia_smi_error"] = str(exc)
+    try:
+        cudnn_ver = torch.backends.cudnn.version()
+        if cudnn_ver is not None:
+            info["cudnn_version"] = cudnn_ver
+    except Exception as exc:  # pragma: no cover - env dependent
+        info["cudnn_version_error"] = str(exc)
     if torch.cuda.is_available():
         try:
             idx = device.index if device.type == "cuda" and device.index is not None else 0
@@ -334,6 +371,7 @@ def build_rollup(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
 # JSON serialization (tolerate stray tensors / non-serializable leaves)
 # ---------------------------------------------------------------------------
 def _json_default(o: Any) -> Any:
+    import torch
     if isinstance(o, torch.Tensor):
         return o.detach().cpu().tolist()
     if isinstance(o, (torch.device, torch.dtype)):
@@ -390,6 +428,11 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="Suppress the human-readable summary tables (JSON still written).",
     )
     p.add_argument(
+        "--report-only", type=str, default=None, dest="report_only",
+        help="Re-render summary tables + matches_paper rollup from already-saved "
+             "JSON in this results directory, WITHOUT re-running (no torch needed).",
+    )
+    p.add_argument(
         "--plots", action="store_true",
         help="After running, render figures via results/plots.py if matplotlib "
              "is available (never blocks).",
@@ -419,8 +462,8 @@ def _parse_experiment_ids(spec: str) -> List[int]:
         if not tok:
             continue
         n = int(tok)
-        if n not in EXPERIMENTS:
-            raise SystemExit(f"Unknown experiment id {n!r}; valid: {sorted(EXPERIMENTS)}")
+        if n not in EXPERIMENT_IDS:
+            raise SystemExit(f"Unknown experiment id {n!r}; valid: {sorted(EXPERIMENT_IDS)}")
         if n not in ids:
             ids.append(n)
     if not ids:
@@ -428,8 +471,92 @@ def _parse_experiment_ids(spec: str) -> List[int]:
     return ids
 
 
+def _print_rollup_table(rollup: Dict[str, Any], exp_ids: List[int]) -> None:
+    """Render the matches_paper rollup table + headline (shared by run/report)."""
+    print()
+    print("=" * 72)
+    print("ROLLUP — matches_paper")
+    print("=" * 72)
+    headers = ["experiment", "ran", "verdict"]
+    rows = []
+    per_exp = rollup.get("per_experiment", {}) if isinstance(rollup, dict) else {}
+    for key in (f"exp{n}" for n in exp_ids):
+        blk = per_exp.get(key, {}) if isinstance(per_exp, dict) else {}
+        rows.append([key, blk.get("ran"), blk.get("matches_paper_bool")])
+    _print_table("per-experiment paper-match verdict", headers, rows)
+    print()
+    print(f"  overall_matches_paper : {rollup.get('overall_matches_paper')}  "
+          f"({rollup.get('n_experiments_passed')}/"
+          f"{rollup.get('n_experiments_with_verdict')} with a verdict)")
+
+
+def report_only(out_dir: str) -> int:
+    """Re-render saved experiment tables + rollup from JSON, no torch / no run.
+
+    Reuses the existing ``_SUMMARY_PRINTERS`` and rollup-table renderer; loads
+    are individually guarded so a missing/partial file is skipped, never fatal.
+    """
+    out_dir = os.path.abspath(out_dir)
+    print("=" * 72)
+    print("kvarn_bench — REPORT-ONLY (re-render from saved JSON, no run)")
+    print("=" * 72)
+    print(f"  results dir : {out_dir}")
+
+    if not os.path.isdir(out_dir):
+        print(f"  (results directory not found: {out_dir})")
+        return 1
+
+    # ----- per-experiment summary tables ---------------------------------
+    for n in EXPERIMENT_IDS:
+        for suffix in ("synthetic", "real"):
+            path = os.path.join(out_dir, f"exp{n}_{suffix}.json")
+            if not os.path.exists(path):
+                continue
+            print()
+            print("-" * 72)
+            print(f"[exp{n} {suffix}] {os.path.basename(path)}")
+            print("-" * 72)
+            try:
+                with open(path) as fh:
+                    res = json.load(fh)
+                if isinstance(res, dict) and res.get("error"):
+                    print(f"  (recorded error: {res.get('error')})")
+                    continue
+                _SUMMARY_PRINTERS[n](res)
+            except Exception as exc:
+                print(f"  (skipped: {type(exc).__name__}: {exc})")
+
+    # ----- matches_paper rollup ------------------------------------------
+    # Prefer summary.json; fall back to suffix-specific summaries if present.
+    rendered_rollup = False
+    for fname in ("summary.json", "summary_synthetic.json", "summary_real.json"):
+        path = os.path.join(out_dir, fname)
+        if not os.path.exists(path):
+            continue
+        try:
+            with open(path) as fh:
+                summary = json.load(fh)
+            rollup = summary.get("matches_paper", {}) if isinstance(summary, dict) else {}
+            exp_ids = summary.get("experiments_run") if isinstance(summary, dict) else None
+            if not exp_ids:
+                exp_ids = list(EXPERIMENT_IDS)
+            print()
+            print(f"=== rollup from {fname} ===")
+            _print_rollup_table(rollup, exp_ids)
+            rendered_rollup = True
+        except Exception as exc:
+            print(f"  (rollup {fname} skipped: {type(exc).__name__}: {exc})")
+    if not rendered_rollup:
+        print()
+        print("  (no summary*.json found to render a matches_paper rollup)")
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    # Report-only: re-render saved JSON without torch / experiments / device.
+    if args.report_only is not None:
+        return report_only(args.report_only)
     # Parse --methods into a list on the namespace (forwarded to every
     # experiment). With no --methods, REMOVE the attribute so each experiment's
     # ``_get(args, 'methods', <curated default>)`` falls through to its default
@@ -464,8 +591,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     results: Dict[str, Dict[str, Any]] = {}
     timings: Dict[str, float] = {}
 
+    # Build the runner registry here (imports torch via kvarn_bench.experiments).
+    experiments = _experiment_registry()
+
     for n in exp_ids:
-        modname, runner = EXPERIMENTS[n]
+        modname, runner = experiments[n]
         print()
         print("-" * 72)
         print(f"[exp{n}] {modname} — running ...")
@@ -509,20 +639,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     summary_path = os.path.join(out_dir, "summary.json")
     write_json(summary_path, summary)
 
-    print()
-    print("=" * 72)
-    print("ROLLUP — matches_paper")
-    print("=" * 72)
-    headers = ["experiment", "ran", "verdict"]
-    rows = []
-    for key in (f"exp{n}" for n in exp_ids):
-        blk = rollup["per_experiment"].get(key, {})
-        rows.append([key, blk.get("ran"), blk.get("matches_paper_bool")])
-    _print_table("per-experiment paper-match verdict", headers, rows)
-    print()
-    print(f"  overall_matches_paper : {rollup['overall_matches_paper']}  "
-          f"({rollup['n_experiments_passed']}/{rollup['n_experiments_with_verdict']} "
-          f"with a verdict)")
+    _print_rollup_table(rollup, exp_ids)
     print(f"  summary written       : {summary_path}")
 
     # ----- optional plots -------------------------------------------------
