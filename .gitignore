@@ -19,3 +19,4 @@ remote/id_ed25519*
 
 # internal analysis docs (not part of the benchmark deliverable)
 DIFF_REPORT.md
+HANDOFF.md
