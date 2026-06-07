@@ -6,8 +6,11 @@ declared on the `Quantizer` ABC (`fidelity` + `deltas`) and surfaced in every
 run's `summary.json["method_fidelity"]`.
 
 > Paper identities and arXiv ids below were established by a web-research pass
-> (sources cited per method). Spot-check ids against arxiv.org before any formal
-> citation — note the **PolarQuant name collision** flagged below.
+> and **independently re-verified against arxiv.org on 2026-06-07**: all three
+> coverage-round ids (PolarQuant 2502.00527, TurboQuant 2504.19874, Kitty
+> 2511.18643) resolve to the stated title/authors/algorithm, and the registry
+> ids (KIVI/QuaRot/KVQuant/KVarN) check out. Note the **PolarQuant name
+> collision** flagged below (2502.00527 Wu et al. vs the distinct 2502.02617).
 
 ---
 
@@ -90,7 +93,8 @@ run's `summary.json["method_fidelity"]`.
   arXiv:2404.00456.
 - **KVQuant** — uniform RTN + ~1% fp16 sparse outliers, approximating the
   non-uniform Fisher-weighted NUQ method (`approximate`). arXiv:2401.18079.
-- **KVarN** — *Variance-Normalized KV-Cache Quantization Mitigates Decode-Time
-  Error Accumulation*, Mueller et al., Huawei CSL, arXiv:2606.03458 (June 2026).
+- **KVarN** — *Variance-Normalized KV-Cache Quantization Mitigates Error
+  Accumulation in Reasoning Tasks*, Müller et al., Huawei CSL, arXiv:2606.03458
+  (June 2026).
   **Vendored** under `kvqbench/methods/kvarn/reference/`; the implementation is
   byte-exact to it (`faithful`).

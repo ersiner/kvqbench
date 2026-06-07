@@ -19,7 +19,7 @@ its published form.
 
 Origin: kvqbench began as an **implementation of the tensor-level benchmark suite
 described in the KVarN study** (*"Variance-Normalized KV-Cache Quantization
-Mitigates Decode-Time Error Accumulation"*, Mueller et al., Huawei CSL,
+Mitigates Error Accumulation in Reasoning Tasks"*, Müller et al., Huawei CSL,
 arXiv:**2606.03458**, code [`huawei-csl/KVarN`](https://github.com/huawei-csl/KVarN))
 — its experiments, metrics and method set were derived from that paper. It has
 since **moved to be an independent, method-neutral benchmark** where KVarN is one
@@ -320,7 +320,7 @@ attribution is in [`NOTICE`](NOTICE). Per-method sources are in
 
 kvqbench started as an implementation of the tensor-level benchmark suite
 described in the **KVarN** study (*"Variance-Normalized KV-Cache Quantization
-Mitigates Decode-Time Error Accumulation"*, Mueller et al., Huawei CSL,
+Mitigates Error Accumulation in Reasoning Tasks"*, Müller et al., Huawei CSL,
 arXiv:[2606.03458](https://arxiv.org/abs/2606.03458)) — its experiments, metrics,
 and method set were derived from that paper and its open-source reference
 implementation, [huawei-csl/KVarN](https://github.com/huawei-csl/KVarN). It has
