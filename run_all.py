@@ -51,6 +51,13 @@ if _REPO_ROOT not in sys.path:
 # main()'s experiment-run branch (see _experiment_registry()).
 EXPERIMENT_IDS: Tuple[int, ...] = (1, 2, 3, 4)
 
+# Printed in every run/report so readers know exactly what is (and is not) measured.
+_SCOPE_BANNER = (
+    "Scope: tensor-level KV-cache quantization metrics only (K/V reconstruction, "
+    "decode-time error accumulation, outlier structure, memory/throughput). "
+    "No end-to-end model accuracy is measured."
+)
+
 
 def _experiment_registry() -> Dict[int, Tuple[str, Callable[..., Dict[str, Any]]]]:
     """Build the id -> (module label, run callable) registry.
@@ -452,6 +459,34 @@ def collect_data_quality(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _fidelity_table() -> Dict[str, Any]:
+    """Per-method implementation fidelity from the registry (imports torch).
+
+    Surfaces the P1 metadata (faithful / approximate + deltas) into the summary
+    so every result is read alongside how faithfully each method is implemented.
+    """
+    from kvqbench.methods import REGISTRY, method_fidelity, method_deltas
+    return {
+        name: {"fidelity": method_fidelity(name), "deltas": method_deltas(name)}
+        for name in sorted(REGISTRY)
+    }
+
+
+def _print_fidelity_table(fidelity: Dict[str, Any]) -> None:
+    """Render per-method fidelity (faithful/approximate + short delta keys)."""
+    if not isinstance(fidelity, dict) or not fidelity:
+        return
+    headers = ["method", "fidelity", "deltas"]
+    rows = []
+    for name, meta in fidelity.items():
+        if not isinstance(meta, dict):
+            continue
+        deltas = meta.get("deltas") or {}
+        note = "; ".join(deltas.keys()) if isinstance(deltas, dict) and deltas else "-"
+        rows.append([name, meta.get("fidelity"), note])
+    _print_table("Method fidelity (implementation vs published method)", headers, rows)
+
+
 # ---------------------------------------------------------------------------
 # JSON serialization (tolerate stray tensors / non-serializable leaves)
 # ---------------------------------------------------------------------------
@@ -606,6 +641,7 @@ def report_only(out_dir: str) -> int:
     print("=" * 72)
     print("kvqbench — REPORT-ONLY (re-render from saved JSON, no run)")
     print("=" * 72)
+    print("  " + _SCOPE_BANNER)
     print(f"  results dir : {out_dir}")
 
     if not os.path.isdir(out_dir):
@@ -649,6 +685,7 @@ def report_only(out_dir: str) -> int:
             print()
             print(f"=== leaderboard from {fname} ===")
             _print_rankings_summary(leaderboard, data_quality, exp_ids)
+            _print_fidelity_table(sd.get("method_fidelity", {}))
             rendered = True
         except Exception as exc:
             print(f"  (leaderboard {fname} skipped: {type(exc).__name__}: {exc})")
@@ -683,6 +720,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print("=" * 72)
     print("kvqbench — tensor-level KV-cache quantization suite")
     print("=" * 72)
+    print("  " + _SCOPE_BANNER)
     print(f"  experiments : {exp_ids}")
     print(f"  device      : {device}  (cuda_available={env['cuda_available']})")
     if env.get("gpu_name"):
@@ -733,14 +771,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ----- leaderboard rankings + data-quality ---------------------------
     rankings = build_leaderboard_rankings(results)
     data_quality = collect_data_quality(results)
+    fidelity = _fidelity_table()
     summary = {
         "suite": "kvqbench",
         "mode": "smoke" if args.smoke else "full",
         "real": bool(args.real),
         "seed": args.seed,
+        "scope": _SCOPE_BANNER,
         "experiments_run": exp_ids,
         "environment": env,
         "timings_sec": timings,
+        "method_fidelity": fidelity,
         "rankings": rankings,
         "data_quality": data_quality,
     }
@@ -751,6 +792,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     write_json(leaderboard_path, {"rankings": rankings, "data_quality": data_quality})
 
     _print_rankings_summary(rankings, data_quality, exp_ids)
+    _print_fidelity_table(fidelity)
     print(f"  summary written       : {summary_path}")
     print(f"  leaderboard written   : {leaderboard_path}")
 
