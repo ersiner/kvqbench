@@ -28,12 +28,14 @@ smoke test), and emits human-readable tables plus machine-readable JSON
 
 ---
 
-## The 8 methods
+## The 11 methods
 
 Registry id → class (`kvqbench/methods/__init__.py`). **Fidelity** is each
 implementation's faithfulness to its published form (`faithful` = numerically
 matches the paper / reference; `approximate` = deliberately simplified — deltas
-below).
+below). Sources + simplifications for every method are in
+[`docs/PAPERS.md`](docs/PAPERS.md); to add your own, see
+[`docs/ADDING_METHODS.md`](docs/ADDING_METHODS.md).
 
 | id            | class           | K granularity                | V granularity                | rotation | fidelity    | bits/elem (k2v2) |
 |---------------|-----------------|------------------------------|------------------------------|:--------:|:-----------:|:----------------:|
@@ -45,10 +47,13 @@ below).
 | `quarot`      | `QuaRot`        | Hadamard(D) → RTN            | Hadamard(D) → RTN            |   yes    | approximate | ~2.x   |
 | `kvquant`     | `KVQuant`       | per-channel + top-1% fp16    | per-token + top-1% fp16      |   no     | approximate | ~2.4 (mixed) |
 | `kvarn`       | `KVarN`         | Hadamard → VarN → per-row RTN | Hadamard → VarN → per-row RTN | yes    | faithful    | 2.25   |
+| `polarquant`  | `PolarQuant`    | per-pair polar (radius+angle) | per-token RTN               |   no     | approximate | ~k bits + V |
+| `turboquant`  | `TurboQuant`    | Hadamard → Lloyd-Max codebook | Hadamard → Lloyd-Max codebook | yes   | approximate | ~2.x   |
+| `kitty`       | `Kitty`         | magnitude-ranked mixed precision | per-token RTN             |   no     | approximate | ~2.5 (mixed) |
 
 The fidelity tag and its `deltas` are first-class metadata on the `Quantizer` ABC
 (`methods/base.py`) and appear in every run's `summary.json["method_fidelity"]`.
-The two `approximate` methods carry concrete deltas:
+The `approximate` methods carry concrete deltas (full text in `docs/PAPERS.md`):
 
 - **QuaRot** — uses KIVI-style per-channel-K / per-token-V axes rather than
   QuaRot's own KV-axis granularity scheme; deterministic Sylvester–Walsh Hadamard
@@ -57,6 +62,13 @@ The two `approximate` methods carry concrete deltas:
 - **KVQuant** — uniform RTN instead of the non-uniform Fisher-weighted **NUQ**
   codebooks the method is named for (this **under-represents** its published
   quality); ~1% fp16 sparse outliers; pre-RoPE quantization omitted.
+- **PolarQuant** — canonical method is K-only (V fp16); here V is quantized
+  (per-token RTN) to join the bit-width sweep; omits the decode-time LUT.
+- **TurboQuant** — a deterministic Walsh–Hadamard rotation stands in for the
+  QR-of-Gaussian random rotation; the 1-bit QJL residual is omitted (the
+  rotation + Lloyd-Max codebook, the defining pieces, are kept).
+- **Kitty** — omits the page-centric two-tensor layout + Triton kernels
+  (system-only; numerics-neutral).
 
 Conventions that affect accounting only:
 - **Aux precision** — scales/zeros are stored **fp16** for exact round-trip
@@ -79,6 +91,13 @@ Conventions that affect accounting only:
   Sinkhorn-like log-domain std balancing that equalizes per-token and per-channel
   variance) → asymmetric per-row RTN → scale absorption (folds the RTN scale/zero
   into the matching VarN axis so dequant costs ~one extra multiply/element).
+- **PolarQuant** — re-encodes consecutive key-dimension pairs in polar form
+  (per-channel radius + uniform angle), spreading channel outliers across a
+  smooth representation.
+- **TurboQuant** — rotates (Hadamard) so coordinates are near-Gaussian, then a
+  per-coordinate Lloyd-Max (Gaussian-optimal) codebook beats uniform RTN.
+- **Kitty** — keeps the key cache at a low bit-width but boosts the
+  highest-magnitude channels (top fraction) to a higher bit-width.
 
 ---
 
@@ -250,7 +269,7 @@ The pinned image targets `torch 2.4.0 / CUDA 12.4.1`; any Hopper/Ada GPU works.
   kvqbench/
     common.py                      # hadamard, packing, RTN, variance_normalize, metrics
     data.py                        # synthetic + real KV
-    methods/                       # base ABC + 8 quantizers + registry
+    methods/                       # base ABC + 11 quantizers + registry
       kvarn/reference/             # vendored huawei-csl KVarN source (provenance)
     experiments/                   # exp1..exp4, each run(args, device)->dict
     SPEC.txt                       # benchmark methodology (paper distillation)
