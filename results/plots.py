@@ -74,6 +74,9 @@ METHOD_COLORS = {
     "kvarn":       "#2ca02c",   # green
     "kvarn_full":  "#2ca02c",
     "kvarn-full":  "#2ca02c",
+    "polarquant":  "#e377c2",   # pink
+    "turboquant":  "#17becf",   # cyan
+    "kitty":       "#c5b0d5",   # lavender
     "hadamard-only": "#17becf",
     "varn-only":   "#9467bd",
 }
@@ -92,6 +95,9 @@ METHOD_LABELS = {
     "kvarn": "KVarN",
     "kvarn_full": "KVarN",
     "kvarn-full": "KVarN-full",
+    "polarquant": "PolarQuant",
+    "turboquant": "TurboQuant",
+    "kitty": "Kitty",
     "hadamard-only": "Hadamard-only",
     "varn-only": "VarN-only",
 }
@@ -443,7 +449,7 @@ def plot_magnitude_diff_density(plt, out_dir):
         stds = [rows[v]["std"] for v in bvars]
         kurts = [rows[v]["kurt"] if rows[v]["kurt"] is not None else 0.0
                  for v in bvars]
-        cols = [_color(v) for v in bvars]
+        cols = [_color(v) or "#1f77b4" for v in bvars]
         b1 = axR.bar(x - w / 2, stds, w, color=cols, label="std")
         axR.set_ylabel("magnitude-diff STD")
         axR.set_xticks(x)
