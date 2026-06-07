@@ -1,109 +1,128 @@
 # kvqbench — tensor-level KV-cache quantization benchmark
 
-A reproducible, **tensor/kernel-level** benchmark suite for **KVarN**
-(*"Variance-Normalized KV-Cache Quantization Mitigates Decode-Time Error
-Accumulation"*, Mueller et al., Huawei CSL, arXiv:**2606.03458**, code
-`huawei-csl/KVarN`) and its baselines.
+A reproducible, **tensor/kernel-level** benchmark that compares KV-cache
+quantization methods as **first-class peers** on the metrics that can be isolated
+from a full model: reconstruction error, decode-time error accumulation, outlier
+structure, and GPU throughput/memory.
 
-The suite reproduces the paper's **isolatable** claims — reconstruction error,
-decode-time error accumulation, the magnitude-vs-direction outlier story, and
-GPU throughput/memory — using only KV-cache tensors and attention. It does **not**
-attempt the full-LLM autoregressive accuracy tables (MATH500/AIME24/HumanEval/…),
-which require a vLLM backend and ~50 GPU-days and are therefore **out of scope**
-(see *What is NOT covered* below).
+> **Scope.** Tensor-level KV-cache quantization metrics only — K/V
+> reconstruction, decode-time error accumulation, outlier structure, and
+> memory/throughput. **No end-to-end model accuracy** (MATH500 / AIME24 /
+> HumanEval / …) is measured; that needs full autoregressive generation with a
+> vLLM backend and ~50 GPU-days, and is out of scope (see *What is NOT covered*).
+
+Every method runs through the same `Quantizer` ABC and the same experiments, so
+no method is privileged. Results are reported as **per-metric per-method
+leaderboards** — not as pass/fail against any single paper — alongside a
+per-method **fidelity** tag describing how faithfully each implementation tracks
+its published form.
+
+Origin: the suite began as a reproduction of **KVarN** (*"Variance-Normalized
+KV-Cache Quantization Mitigates Decode-Time Error Accumulation"*, Mueller et al.,
+Huawei CSL, arXiv:**2606.03458**, code `huawei-csl/KVarN`); it has since been
+reframed into a neutral benchmark where KVarN is one method among many.
 
 Everything is **explicitly seeded**, runs on a single modest GPU (or CPU for a
-smoke test), and emits both human-readable tables and machine-readable JSON with
-a `matches_paper` rollup.
-
----
-
-## The KVarN claim in one paragraph
-
-Prior KV-quant methods (KIVI, QuaRot, KVQuant) are tuned in a *static*,
-prefill-like setting, but under autoregressive **decoding** quantization errors
-**accumulate**: once a token's K/V is quantized into the cache, every later step
-attends over that corrupted entry, so error compounds with context length. The
-paper shows the worst per-token key errors are overwhelmingly **magnitude**
-(wrong per-token scale, `E_M`) rather than **direction** (`E_D`), and that
-fixing them suppresses accumulation. KVarN's per-tile pipeline is:
-**Hadamard rotation** (along head_dim, removes per-channel outliers, QuaRot
-layout) → **VarN** (a Sinkhorn-like dual-axis log-domain std balancing computed
-online from the tile, giving a per-token *and* a per-channel scale that equalize
-variance along both axes, preserving per-token magnitude) → **asymmetric per-row
-RTN** → **scale absorption** (fold the RTN scale+zero into the matching sinkhorn
-axis so dequant costs one extra multiply/element). It inherits KIVI's
-K-per-channel / V-per-token tiling and a three-region cache (S sink fp16 + 2-bit
-body + R trailing fp16).
+smoke test), and emits human-readable tables plus machine-readable JSON
+(`results/summary.json` and a standalone `results/leaderboard.json`).
 
 ---
 
 ## The 8 methods
 
-Registry id → class (`kvqbench/methods/__init__.py`):
+Registry id → class (`kvqbench/methods/__init__.py`). **Fidelity** is each
+implementation's faithfulness to its published form (`faithful` = numerically
+matches the paper / reference; `approximate` = deliberately simplified — deltas
+below).
 
-| id            | class           | K granularity              | V granularity            | rotation | bits/elem (k2v2) |
-|---------------|-----------------|----------------------------|--------------------------|:--------:|:----------------:|
-| `fp16`        | `FP16Ref`       | none (identity)            | none (identity)          |   no     | 16.0             |
-| `rtn_tensor`  | `RTNPerTensor`  | per-tensor asym RTN        | per-tensor asym RTN      |   no     | ~2.0             |
-| `rtn_token`   | `RTNPerToken`   | per-token (wrong for K)    | per-token                |   no     | ~2.x             |
-| `rtn_channel` | `RTNPerChannel` | per-channel (good for K)   | per-channel (wrong V)    |   no     | ~2.x             |
-| `kivi`        | `KIVI`          | per-channel grouped        | per-token grouped        |   no     | 2.1875           |
-| `quarot`      | `QuaRot`        | Hadamard(D) → RTN          | Hadamard(D) → RTN        |   yes    | ~2.x             |
-| `kvquant`     | `KVQuant`       | per-channel + top-1% fp16  | per-token + top-1% fp16  |   no     | ~2.4 (mixed)     |
-| `kvarn`       | `KVarN`         | Hadamard → VarN → per-row RTN | Hadamard → VarN → per-row RTN | yes | 2.25 (→2.3 reported) |
+| id            | class           | K granularity                | V granularity                | rotation | fidelity    | bits/elem (k2v2) |
+|---------------|-----------------|------------------------------|------------------------------|:--------:|:-----------:|:----------------:|
+| `fp16`        | `FP16Ref`       | identity (lossless ref)      | identity (lossless ref)      |   no     | faithful    | 16.0   |
+| `rtn_tensor`  | `RTNPerTensor`  | per-tensor asym RTN          | per-tensor asym RTN          |   no     | faithful    | ~2.0   |
+| `rtn_token`   | `RTNPerToken`   | per-token asym RTN           | per-token asym RTN           |   no     | faithful    | ~2.x   |
+| `rtn_channel` | `RTNPerChannel` | per-channel asym RTN         | per-channel asym RTN         |   no     | faithful    | ~2.x   |
+| `kivi`        | `KIVI`          | per-channel grouped          | per-token grouped            |   no     | faithful    | 2.1875 |
+| `quarot`      | `QuaRot`        | Hadamard(D) → RTN            | Hadamard(D) → RTN            |   yes    | approximate | ~2.x   |
+| `kvquant`     | `KVQuant`       | per-channel + top-1% fp16    | per-token + top-1% fp16      |   no     | approximate | ~2.4 (mixed) |
+| `kvarn`       | `KVarN`         | Hadamard → VarN → per-row RTN | Hadamard → VarN → per-row RTN | yes    | faithful    | 2.25   |
 
-Documented simplifications (see `SPEC.txt` open_questions and method notes):
-- **KVQuant** omits NUQ / Fisher sensitivity and pre-RoPE quantization
-  (uniform + top-1% outlier only) — this **under-estimates** its published
-  quality and is flagged as not fully isolatable.
-- **Aux precision**: aux scales/zeros are stored **fp16** for exact round-trip
-  numerics, while `bits_per_element` uses the paper's **FP8-scale + FP16-zp**
-  accounting for the bit budget. Affects Exp4 memory accounting only.
+The fidelity tag and its `deltas` are first-class metadata on the `Quantizer` ABC
+(`methods/base.py`) and appear in every run's `summary.json["method_fidelity"]`.
+The two `approximate` methods carry concrete deltas:
+
+- **QuaRot** — uses KIVI-style per-channel-K / per-token-V axes rather than
+  QuaRot's own KV-axis granularity scheme; deterministic Sylvester–Walsh Hadamard
+  instead of a randomized rotation. (Its 0.95 asymmetric clip ratio matches the
+  paper.)
+- **KVQuant** — uniform RTN instead of the non-uniform Fisher-weighted **NUQ**
+  codebooks the method is named for (this **under-represents** its published
+  quality); ~1% fp16 sparse outliers; pre-RoPE quantization omitted.
+
+Conventions that affect accounting only:
+- **Aux precision** — scales/zeros are stored **fp16** for exact round-trip
+  numerics, while `bits_per_element` uses an FP8-scale + FP16-zp budget. Affects
+  Exp4 memory accounting only.
 - `bits >= 16` is an fp16 passthrough on every method → exact round-trip
-  (MSE == 0), used as a sanity gate.
+  (MSE == 0), used as a data-quality sanity gate.
+
+### Method mechanisms in brief
+
+- **RTN** (round-to-nearest, three granularities) — asymmetric affine
+  quantization with one scale/zero per tensor, per token, or per channel; the
+  granularity ladder from coarsest to finest.
+- **KIVI** — grouped asymmetric RTN: per-channel for K (group along tokens),
+  per-token for V (group along channels).
+- **QuaRot** — a Walsh–Hadamard rotation along head_dim spreads per-channel
+  outliers, then asymmetric RTN in the rotated frame (inverse applied on dequant).
+- **KVQuant** — uniform RTN plus a sparse fp16 outlier side-store (see deltas).
+- **KVarN** — Hadamard rotation → dual-axis variance normalization (VarN, a
+  Sinkhorn-like log-domain std balancing that equalizes per-token and per-channel
+  variance) → asymmetric per-row RTN → scale absorption (folds the RTN scale/zero
+  into the matching VarN axis so dequant costs ~one extra multiply/element).
 
 ---
 
-## The 4 experiments (all isolatable)
+## The 4 experiments
 
 Each lives in `kvqbench/experiments/exp{N}_*.py` and exposes
-`run(args, device) -> dict`.
+`run(args, device) -> dict`. The harness ranks methods per metric.
 
-| # | module                | reproduces            | what it measures |
-|---|-----------------------|-----------------------|------------------|
-| 1 | `exp1_reconstruction` | Tab.-style grid       | round-trip MSE vs bit-width {2,3,4,8,16}; per-token `E_M`/`E_D` decomposition; `E_M/E_T` at error quantiles; K-vs-V split. |
-| 2 | `exp2_accumulation`   | **Fig.5** (headline)  | attention-output MAE/MSE/cosine-drift vs context length in *static* vs *pseudo-decode* regimes; signed `MAE_method − MAE_KIVI` gap and its slope. |
-| 3 | `exp3_outliers`       | **Fig.1a/1b, Fig.8**  | per-token magnitude-diff density; `‖K_dq‖` vs `‖K‖` joint-density off-diagonal mass; `E_M/E_T` at top quantiles; per-channel max/RMS incoherence pre/post Hadamard. |
-| 4 | `exp4_throughput`     | **Fig.6, Fig.11**     | quantize latency vs context; dequant latency (16 heads × D=128 × G=128), KIVI vs KVarN gap (≤1.4%); bits/element + peak memory; Sinkhorn-iters convergence-vs-cost. |
+| # | module                | what it measures |
+|---|-----------------------|------------------|
+| 1 | `exp1_reconstruction` | round-trip MSE vs bit-width {2,3,4,8,16}; per-token magnitude/direction (`E_M`/`E_D`) decomposition; `E_M/E_T` at error quantiles; K-vs-V error split. |
+| 2 | `exp2_accumulation`   | attention-output MAE/MSE/cosine-drift vs context length, static vs pseudo-decode regimes; signed gap series. |
+| 3 | `exp3_outliers`       | per-token magnitude-diff density; `‖K_dq‖` vs `‖K‖` joint-density off-diagonal mass; `E_M/E_T` at top quantiles; per-channel incoherence pre/post Hadamard. |
+| 4 | `exp4_throughput`     | quantize / dequant latency; bits/element (nominal + effective) + peak memory; compression vs fp16. |
 
-### Mapping results → paper figures
+> exp3 is presently a **KVarN-component ablation** (KIVI vs Hadamard-only vs
+> VarN-only vs full KVarN) and is reported as diagnostics only; it joins the
+> symmetric per-method leaderboard once it sweeps all methods.
 
-- **Exp1** → the reconstruction grid and the "errors are magnitude, >98% in K"
-  claim (Fig.1a). Reference anchor: KIVI 2-bit MSE ≈ 0.6650 on Qwen3-4B.
-- **Exp2** → **Fig.5a** (MAE-vs-context curves), **Fig.5b/c** (KVarN−KIVI gap and
-  its derivative). Qualitative shape: MAE rises ~0.08 → ~0.18 over 0–30k; KIVI
-  worst, KVarN best, gap **widens** with length; static < accumulated.
-- **Exp3** → **Fig.1b** (magnitude-diff density: KVarN tight at 0, KIVI heavy-
-  tailed), **Fig.8** (joint `‖K_dq‖` vs `‖K‖` density off-diagonal mass), Fig.1a
-  decomposition, and the Hadamard incoherence-reduction table.
-- **Exp4** → **Fig.6** (VarN per-layer overhead, Sinkhorn-iter sweep), **Fig.11**
-  (dequant KIVI vs KVarN latency, gap ≤1.4%), and the bits/element memory table.
+### How results are reported
 
-The per-experiment JSON carries a `matches_paper` block; `run_all.py` reduces
-these to a suite-wide rollup in `results/summary.json`.
+`run_all.py` ranks every method on each experiment's metrics and writes
+**per-metric per-method leaderboards** to `results/summary.json["rankings"]` and a
+standalone `results/leaderboard.json`. Each metric carries an explicit
+better-direction (e.g. reconstruction MSE: lower is better; compression: higher
+is better) and ranks **all** methods that ran — no method is privileged and no
+paper threshold is applied.
+
+Alongside the rankings, the harness reports method-agnostic **data-quality**
+flags (`summary.json["data_quality"]`): fp16 round-trips to MSE == 0, every
+method is exact at 16-bit, reconstruction MSE is monotonic in bit-width, and the
+fp16 control accumulates ~0 error. These are sanity checks on the *measurement*,
+never a verdict on a method.
 
 ---
 
 ## What is NOT covered (and why)
 
-The fifth SPEC experiment — end-to-end accuracy on MATH500 / AIME24 / HumanEval /
-IFEval / Line-Retrieval / NiaH, plus output-distribution KL-divergence (Fig.3) —
-is **not isolatable** at the tensor level. It needs full autoregressive
-generation with the quantizer wired into a model's attention KV path (vLLM
-backend), three reasoning models, and ~50 GPU-days. It is intentionally omitted;
-the tensor-level suite here validates the *mechanism* (reconstruction, outliers,
-accumulation, cost) that those tables depend on.
+End-to-end accuracy on MATH500 / AIME24 / HumanEval / IFEval / Line-Retrieval /
+NiaH, plus output-distribution KL-divergence, is **not isolatable** at the tensor
+level. It needs full autoregressive generation with the quantizer wired into a
+model's attention KV path (vLLM backend), multiple models, and ~50 GPU-days. It is
+intentionally omitted; the tensor-level suite here measures the *mechanism*
+(reconstruction, outliers, accumulation, cost) that those tables depend on.
 
 ---
 
@@ -113,9 +132,8 @@ accumulation, cost) that those tables depend on.
 
 - **Synthetic (default, always available)** — `make_synthetic_kv` builds
   `[B, Hkv, T, D]` tensors with heavy-tailed per-token norms (lognormal σ=1.0) ×
-  random unit directions, plus `outlier_channels` persistent K channels scaled by
-  `channel_gain` (the per-channel outlier structure). V omits the channel
-  outliers. Fully seeded.
+  random unit directions, plus persistent K channels scaled by a `channel_gain`
+  (the per-channel outlier structure). V omits the channel outliers. Fully seeded.
 - **Real (optional, `--real`)** — `capture_real_kv` does **one** HF forward pass
   of `Qwen/Qwen3-4B` (fallback `meta-llama/Llama-3.2-1B`), hooks `k_proj`/`v_proj`
   per layer, and returns stacked `[num_layers, Hkv, T, D]`. Requires
@@ -138,19 +156,26 @@ python run_all.py --smoke
 # 2) full synthetic run, all four experiments
 python run_all.py --experiments 1,2,3,4 --out results/
 
-# 3) also capture real KV (needs transformers + a model + VRAM)
+# 3) restrict to a subset of methods
+python run_all.py --experiments 1,2,4 --methods kivi,quarot,kvarn
+
+# 4) also capture real KV (needs transformers + a model + VRAM)
 python run_all.py --experiments 1,2,3,4 --real --out results/
 
-# 4) render figures (needs matplotlib; never blocks the run)
+# 5) render figures (needs matplotlib; never blocks the run)
 python run_all.py --experiments 1,2,3,4 --plots
 #   or standalone:
 python results/plots.py results/
+
+# 6) re-render tables + leaderboard from saved JSON, no torch needed
+python run_all.py --report-only results/
 ```
 
-CLI flags (`run_all.py`): `--experiments 1,2,3,4` · `--smoke` · `--real` ·
-`--device auto|cpu|cuda|cuda:N` · `--out results/` · `--seed N` · `--plots` ·
-`--no-tables`. Outputs: `results/exp{N}_{synthetic|real}.json` and
-`results/summary.json` (with the `matches_paper` rollup).
+CLI flags (`run_all.py`): `--experiments 1,2,3,4` · `--methods a,b,c` · `--smoke`
+· `--real` · `--device auto|cpu|cuda|cuda:N` · `--out results/` · `--seed N` ·
+`--plots` · `--report-only DIR` · `--no-tables`. Outputs:
+`results/exp{N}_{synthetic|real}.json`, `results/summary.json` (rankings +
+data-quality + method fidelity), and `results/leaderboard.json`.
 
 A modest GPU suffices for everything (an 8-head × 32768 × 128 fp16 K tensor is
 ~67 MB; 24 GB is comfortable). CUDA bf16/fp16 tensor cores matter only for the
@@ -158,66 +183,73 @@ Exp4 kernel timings; on CPU those numbers are recorded but flagged unreliable.
 
 ---
 
-## Running on RunPod (RTX 4090)
+## Running on RunPod
 
 **One command does everything** (create pod → sync → run → pull results → terminate):
 
 ```bash
 # API key in $RUNPOD_API_KEY or ~/.runpod_key first, then:
-scripts/run_on_runpod.sh                 # RTX 4090 secure cloud, full run, auto-terminate
-scripts/run_on_runpod.sh --keep          # leave the pod up afterwards
-scripts/run_on_runpod.sh --gpu "NVIDIA A100 80GB PCIe"
+scripts/run_on_runpod.sh                                  # full run, auto-terminate
+scripts/run_on_runpod.sh --keep                           # leave the pod up afterwards
+scripts/run_on_runpod.sh --gpu "NVIDIA H100 80GB HBM3" --cloud SECURE
 ```
 
-Results + figures land in `results/`. That's the recommended path. The pieces it
-orchestrates, if you want to run them by hand:
+Results + figures land in `results/`. The pieces it orchestrates, if you want to
+run them by hand:
 
 - `scripts/runpod_ctl.py` — self-contained (stdlib-only) RunPod GraphQL CLI:
   `create` / `status <id>` / `ssh <id>` / `terminate <id>`. Reads the API key from
   `RUNPOD_API_KEY` or `~/.runpod_key` (**never** hardcoded), injects your public
-  key from `remote/id_ed25519.pub`, and provisions an on-demand community-cloud
-  1× **NVIDIA GeForce RTX 4090** with SSH exposed.
+  key from `remote/id_ed25519.pub`, and provisions an on-demand GPU pod with SSH
+  exposed.
 - `scripts/remote_run.sh` — runs **on the pod**: prints `nvidia-smi` + torch/CUDA
   versions, pip-installs `requirements.txt` (+ optional transformers/matplotlib),
   runs `python run_all.py --smoke`, then on success the full
   `--experiments 1,2,3,4` and `--real` if a model is reachable.
 
-See **"Copy-paste: provision → run → pull → terminate"** at the bottom for the
-exact local command sequence.
+The pinned image targets `torch 2.4.0 / CUDA 12.4.1`; any Hopper/Ada GPU works.
+(Blackwell / sm_120 GPUs need a newer image with torch ≥ 2.7 / CUDA ≥ 12.8.)
 
 ---
 
 ## Repo layout
 
 ```
-qbench/
-  run_all.py                     # harness CLI (this suite's entry point)
+<repo root>/
+  run_all.py                       # harness CLI (entry point)
   requirements.txt
   README.md
   results/
-    plots.py                     # optional matplotlib figures
-    exp{N}_{synthetic|real}.json # written by run_all.py
-    summary.json                 # matches_paper rollup
+    plots.py                       # optional matplotlib figures
+    exp{N}_{synthetic|real}.json   # written by run_all.py
+    summary.json                   # rankings + data_quality + method_fidelity
+    leaderboard.json               # standalone leaderboard deliverable
   scripts/
-    remote_run.sh                # runs ON the pod
-    runpod_ctl.py                # RunPod GraphQL control CLI (local)
+    remote_run.sh                  # runs ON the pod
+    runpod_ctl.py                  # RunPod GraphQL control CLI (local)
   remote/
-    id_ed25519, id_ed25519.pub   # SSH keypair for the pod (gitignored private)
+    id_ed25519, id_ed25519.pub     # SSH keypair for the pod (gitignored private)
   kvqbench/
-    common.py                    # hadamard, packing, RTN, variance_normalize, metrics
-    data.py                      # synthetic + real KV
-    methods/                     # base ABC + 8 quantizers + registry
-    experiments/                 # exp1..exp4, each run(args, device)->dict
-    SPEC.txt                     # the benchmark spec (paper distillation)
+    common.py                      # hadamard, packing, RTN, variance_normalize, metrics
+    data.py                        # synthetic + real KV
+    methods/                       # base ABC + 8 quantizers + registry
+      kvarn/reference/             # vendored huawei-csl KVarN source (provenance)
+    experiments/                   # exp1..exp4, each run(args, device)->dict
+    SPEC.txt                       # benchmark methodology (paper distillation)
 ```
 
 ---
 
-## Reproducibility
+## Reproducibility & fidelity
 
 All randomness derives from `--seed` (forwarded into every experiment); there is
-no wall-clock or unseeded RNG. At `bits >= 16` every method round-trips to
-MSE == 0; KVarN matches the reference `kvarn_store_tile`/`kvarn_dequant_tile`
-path exactly (error 0.0) and VarN is byte-exact against the reference Sinkhorn.
-Paper bit budgets are confirmed: `kvarn` k2v2 = 2.25, `kivi` k2v2 = 2.1875,
-`fp16` = 16.0.
+no wall-clock or unseeded RNG. Data-quality gates hold across runs: at
+`bits >= 16` every method round-trips to MSE == 0, and reconstruction MSE is
+monotonic in bit-width. Confirmed bit budgets: `kvarn` k2v2 = 2.25,
+`kivi` k2v2 = 2.1875, `fp16` = 16.0.
+
+Fidelity is verified, not asserted: KVarN matches the vendored `huawei-csl`
+reference (`kvqbench/methods/kvarn/reference/`) exactly (round-trip error 0.0,
+VarN byte-exact against the reference Sinkhorn), and the `faithful`/`approximate`
+tags above record where each implementation stands. See `kvqbench/SPEC.txt` for
+the full methodology and per-method notes.

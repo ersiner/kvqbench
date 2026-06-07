@@ -1,5 +1,5 @@
 {
-  "summary": "Deeply read the KVarN KV-cache quantization paper and its baselines, return a precise benchmark spec",
+  "summary": "Methodology / provenance spec for the neutral tensor-level KV-cache quantization benchmark (kvqbench). Distilled from the KVarN paper and the methods it compares against; the neutral framing (no privileged method, per-metric leaderboards, per-method fidelity tags) lives in the code and README, while this document records the underlying paper-level protocols and reference numbers.",
   "agentCount": 6,
   "logs": [],
   "result": {
