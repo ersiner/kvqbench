@@ -290,3 +290,17 @@ reference (`kvqbench/methods/kvarn/reference/`) exactly (round-trip error 0.0,
 VarN byte-exact against the reference Sinkhorn), and the `faithful`/`approximate`
 tags above record where each implementation stands. See `kvqbench/SPEC.txt` for
 the full methodology and per-method notes.
+
+---
+
+## License
+
+kvqbench is released under the **Apache License 2.0** (see [`LICENSE`](LICENSE)).
+
+It bundles, verbatim, Apache-2.0 source from the vLLM project — obtained via the
+KVarN repo ([huawei-csl/KVarN](https://github.com/huawei-csl/KVarN), a vLLM fork)
+— under `kvqbench/methods/kvarn/reference/`, kept as provenance for the `kvarn`
+method (the implementation in `kvqbench/methods/kvarn.py` is an independent
+reimplementation). Those files retain their original SPDX `Apache-2.0` headers;
+attribution is in [`NOTICE`](NOTICE). Per-method sources are in
+[`docs/PAPERS.md`](docs/PAPERS.md).

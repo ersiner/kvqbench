@@ -1,0 +1,24 @@
+kvqbench
+Copyright 2026 The kvqbench authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+--------------------------------------------------------------------------------
+Third-party code bundled in this repository
+--------------------------------------------------------------------------------
+
+This product bundles, verbatim, source code from the vLLM project, obtained from
+the KVarN repository (https://github.com/huawei-csl/KVarN, a fork of vLLM), under:
+
+    kvqbench/methods/kvarn/reference/
+
+That code is:
+
+    Copyright contributors to the vLLM project
+    Licensed under the Apache License, Version 2.0.
+
+It is included UNMODIFIED, as provenance for the `kvarn` method (the kvqbench
+implementation in kvqbench/methods/kvarn.py is a separate, independent
+reimplementation). Each vendored file retains its original
+`SPDX-License-Identifier: Apache-2.0` and copyright header. Original upstream
+paths are recorded in kvqbench/methods/kvarn/reference/NOTES.md.
