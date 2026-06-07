@@ -48,7 +48,7 @@ below). Sources + simplifications for every method are in
 | `rtn_channel` | `RTNPerChannel` | per-channel asym RTN         | per-channel asym RTN         |   no     | faithful    | ~2.x   |
 | `kivi`        | `KIVI`          | per-channel grouped          | per-token grouped            |   no     | faithful    | 2.1875 |
 | `quarot`      | `QuaRot`        | Hadamard(D) → RTN/head_dim   | Hadamard(D) → RTN/head_dim   |   yes    | approximate | ~2.19  |
-| `kvquant`     | `KVQuant`       | per-channel NUQ + 1% fp16    | per-token NUQ + 1% fp16      |   no     | approximate | ~2.3 (NUQ+sparse) |
+| `kvquant`     | `KVQuant`       | per-channel NUQ + 1% fp16    | per-token NUQ + 1% fp16      |   no     | approximate | ~2.6 (NUQ+sparse) |
 | `kvarn`       | `KVarN`         | Hadamard → VarN → per-row RTN | Hadamard → VarN → per-row RTN | yes    | faithful    | 2.25   |
 | `polarquant`  | `PolarQuant`    | per-pair polar (radius+angle) | per-token RTN               |   no     | approximate | ~k bits + V |
 | `turboquant`  | `TurboQuant`    | Hadamard → Lloyd-Max codebook | Hadamard → Lloyd-Max codebook | yes   | approximate | ~2.x   |

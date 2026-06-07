@@ -262,9 +262,11 @@ def _lloyd_1d(
     ``grid`` by ``levels`` centroids. Init = the ``levels`` even quantiles of the
     weighted CDF; then alternate nearest-centroid assignment (bucketize on the
     midpoints) and weighted-mean update, with an empty-cluster guard (a centroid
-    claiming zero mass keeps its previous value) and an ``atol`` early stop. NO
-    randomness -> identical across runs for the same inputs. ``grid``/``weights``
-    must be 1-D, equal length, fp64; returns sorted fp64 centroids on grid.device.
+    claiming zero mass keeps its previous value) and an ``atol`` early stop. No
+    randomness: bit-identical across runs on CPU; on CUDA the ``scatter_add_``
+    accumulation order gives ULP-level run-to-run variation (immaterial -- erased
+    by the fp16 codebook cast callers apply). ``grid``/``weights`` must be 1-D,
+    equal length, fp64; returns sorted fp64 centroids on grid.device.
 
     Shared core of :func:`lloyd_max_codebook` (grid = dense linspace, weights =
     N(0,1) pdf) and :func:`nuq_codebook` (grid = histogram centers, weights =
@@ -342,16 +344,19 @@ def nuq_codebook(
 
     ``x`` is expected pre-normalized to ``[-1, 1]`` (per-vector affine, sparse
     outliers already removed) so ONE shared LUT per tensor is meaningful -- matching
-    the reference's single-signpost-LUT-per-layer design. Deterministic: fixed grid,
-    quantile init, fixed iters, empty-cluster guard -> reproducible per device.
-    Returns sorted fp32 centroids of length ``2**bits`` on ``x.device``.
+    the reference's single-signpost-LUT-per-layer design. No randomness (fixed grid,
+    quantile init, fixed iters, empty-cluster guard); fully deterministic on CPU,
+    ULP-level nondeterministic on CUDA (see :func:`_lloyd_1d`). On near-constant
+    input the codebook may collapse to duplicate centroids -- harmless, since the
+    LUT is index-addressed. Returns sorted fp32 centroids of length ``2**bits`` on
+    ``x.device``.
     """
     levels = 1 << bits
     xf = x.detach().to(torch.float32).reshape(-1).clamp(-1.0, 1.0)
     edges = torch.linspace(-1.0, 1.0, nbins + 1, device=xf.device, dtype=torch.float32)
     grid = (0.5 * (edges[1:] + edges[:-1])).to(torch.float64)        # bin centers [nbins]
     if xf.numel() == 0:                                              # degenerate: even spread
-        sel = torch.linspace(0, nbins - 1, levels).round().long()
+        sel = torch.linspace(0, nbins - 1, levels, device=grid.device).round().long()
         return grid[sel].to(torch.float32).to(x.device)
     assign = torch.bucketize(xf, edges[1:-1]).clamp(0, nbins - 1)    # [N] -> bin idx
     weights = torch.zeros(nbins, dtype=torch.float64, device=xf.device)

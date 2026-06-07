@@ -83,11 +83,7 @@ class KVQuant(Quantizer):
 
         # Dense-and-sparse: the mass beyond [-1,1] is the sparse outlier set, kept in
         # fp16 and EXCLUDED from the codebook fit; the dense path clamps to [-1,1].
-        mask = None
-        outlier_vals = None
-        if p > 0.0:
-            mask = x_norm.abs() > 1.0
-            outlier_vals = bodyf[mask].to(torch.float16)
+        mask = x_norm.abs() > 1.0 if p > 0.0 else None
         x_norm = x_norm.clamp(-1.0, 1.0)
 
         # NUQ: one shared non-uniform LUT per tensor, fit to the non-outlier body.
@@ -100,12 +96,14 @@ class KVQuant(Quantizer):
         st["offset"] = offset.to(torch.float16)
         st["range"] = rng.to(torch.float16)
         st["centroids"] = centroids.to(torch.float16)
-        if mask is not None:
-            st["mask_packed"] = common.pack_lowbit(mask.to(torch.uint8), 8)
-            st["mask_numel"] = D
-            st["outlier_vals"] = outlier_vals
+        # Sparse outliers in COO form: a flat int32 index + fp16 value per kept
+        # element. Far cheaper than a dense per-element bitmap (~0.48 vs 8 bits/elem
+        # at 1%) and consistent with the bit-budget accounting in bits_per_element.
+        if mask is not None and bool(mask.any()):
+            st["outlier_idx"] = mask.reshape(-1).nonzero(as_tuple=True)[0].to(torch.int32)
+            st["outlier_vals"] = bodyf[mask].to(torch.float16)
         else:
-            st["mask_packed"] = None
+            st["outlier_idx"] = None
         return st
 
     def _dequant_one(self, st: Dict[str, Any]) -> torch.Tensor:
@@ -117,13 +115,11 @@ class KVQuant(Quantizer):
         centroids = st["centroids"].to(torch.float32)
         body_hat = centroids[code]                          # un-normalized in [-1,1]
         body_hat = body_hat * st["range"].to(torch.float32) + st["offset"].to(torch.float32)
-        if st.get("mask_packed") is not None:
-            mask = common.unpack_lowbit(
-                st["mask_packed"], 8, st["mask_numel"]
-            ).to(torch.bool)
-            mask = mask.view(body_hat.shape)
-            body_hat = body_hat.clone()
-            body_hat[mask] = st["outlier_vals"].to(torch.float32)
+        if st.get("outlier_idx") is not None:
+            shp = body_hat.shape
+            flat = body_hat.reshape(-1).clone()
+            flat[st["outlier_idx"].to(torch.long)] = st["outlier_vals"].to(torch.float32)
+            body_hat = flat.reshape(shp)
         body_hat = body_hat.to(st["dtype"])
         return self._join(st["sink"], body_hat, st["residual"])
 
@@ -139,14 +135,14 @@ class KVQuant(Quantizer):
 
     def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:
         # low-bit codes + per-group affine (fp16 offset + fp16 range) + a shared
-        # 2^bits-entry fp16 LUT amortized over the whole tile + sparse outliers
-        # (~16-bit value + ~16-bit index per kept element).
+        # 2^bits-entry fp16 LUT amortized over the whole tile + COO sparse outliers
+        # (fp16 value + int32 flat index per kept element = 48 bits each).
         def _bpe(X: torch.Tensor, bits: int, reduce_dim: int) -> float:
             D, T = X.shape[-1], X.shape[-2]
             group = common.group_for_reduce_dim(reduce_dim, D, T)
             affine = common.aux_bits(2, group, 16.0)        # fp16 offset + fp16 range
             lut = (1 << bits) * 16.0 / max(1, T * D)         # shared LUT, per tensor
-            sparse = self.outlier_frac * 32.0
+            sparse = self.outlier_frac * (16.0 + 32.0)       # fp16 value + int32 index
             return bits + affine + lut + sparse
 
         return 0.5 * (_bpe(K, self.k_bits, -2) + _bpe(V, self.v_bits, -1))
