@@ -49,13 +49,12 @@ the method-agnostic V error.
 
 Methods: fp16, rtn_token, kivi, quarot, kvarn (+ optional kvquant). Bits {2,3,4}.
 
-Expected (qualitative, from the paper): accumulated curves RISE with context
-length; KVarN lowest, KIVI highest on the K signal; the KVarN-vs-KIVI K gap is
-negative and WIDENS with length. ``matches_paper`` checks rise + K-ordering
-(KVarN<=QuaRot<=KIVI) + negative widening K-gap + b=16/fp16 sanity. The
-synthetic full-output-MAE widening and the static-vs-accumulated separation are
-reported honestly as diagnostics (they need real K/V/Q to appear strongly — see
-SPEC open_questions[6]).
+The output carries the per-method accumulated/static error curves (and the
+signed gap series) for all bit-widths; per-method ranking is assembled by the
+harness leaderboard. A method-agnostic ``data_quality`` flag records that the
+fp16 control accumulates ~0. The synthetic full-output-MAE widening and the
+static-vs-accumulated separation are reported honestly as diagnostics (they need
+real K/V/Q to appear strongly — see SPEC open_questions[6]).
 
 Public entry point: ``run(args, device) -> dict`` (JSON-serializable). Writes
 nothing (the harness saves). All randomness is explicitly seeded.
@@ -449,7 +448,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     Returns:
         JSON-serializable dict with downsampled curves (static + accumulated) per
         method/bit-width, the signed MAE gap vs KIVI, the slope of that gap, and a
-        ``matches_paper`` boolean with sub-checks.
+        method-agnostic ``data_quality`` flag (fp16 control accumulates ~0).
     """
     dev = _resolve_device(device)
     smoke = bool(_get(args, "smoke", False))
@@ -517,7 +516,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
                 "real_model": real_model,
                 "real_unavailable": True,
                 "error": f"{type(exc).__name__}: {exc}",
-                "matches_paper": None,
+                "data_quality": None,
             }
         raise
     # real capture may have shortened T / Hkv; re-derive from the actual tensors.
@@ -601,8 +600,12 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
                 }
             gaps[bkey][m] = per_metric
 
-    # ---- matches_paper qualitative checks -------------------------------
-    matches = _evaluate_matches_paper(results, gaps, steps, bits_list, methods)
+    # ---- data-quality: fp16 control accumulates ~0 (method-agnostic) ----
+    fp16_zero: Optional[bool] = None
+    if "fp16" in methods and bits_list:
+        bmin = str(min(bits_list))
+        fp16_curve = results[bmin]["fp16"]["accumulated"]["mae"]
+        fp16_zero = bool(max(abs(x) for x in fp16_curve) < 1e-4)
 
     return {
         "experiment": "exp2_accumulation",
@@ -628,153 +631,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         "eval_steps": steps,
         "curves": results,
         "gap_vs_kivi": gaps,
-        "matches_paper": matches["overall"],
-        "matches_paper_detail": matches,
+        "data_quality": {"fp16_accumulated_mae_zero": fp16_zero},
     }
 
 
-def _tail_mean(seq: Sequence[float]) -> float:
-    """Mean of the last third of ``seq`` (denoises endpoint jitter)."""
-    n = len(seq)
-    k = max(1, n // 3)
-    return sum(seq[-k:]) / k
-
-
-def _head_mean(seq: Sequence[float]) -> float:
-    """Mean of the first third of ``seq``."""
-    n = len(seq)
-    k = max(1, n // 3)
-    return sum(seq[:k]) / k
-
-
-def _evaluate_matches_paper(
-    results: Dict[str, Dict[str, Dict[str, Any]]],
-    gaps: Dict[str, Dict[str, Any]],
-    steps: Sequence[int],
-    bits_list: Sequence[int],
-    methods: Sequence[str],
-) -> Dict[str, Any]:
-    """Qualitative pass/fail vs the paper's headline expectations.
-
-    Evaluated at the LOWEST bit-width present (where the gap is largest). All
-    "early"/"late" comparisons use the MEAN over the first/last third of the eval
-    steps (denoises the synthetic curves).
-
-    The paper's headline is specifically about KEY (K) reconstruction error
-    accumulating (">98% of top-5% errors lie in K"; errors are magnitude-dominated
-    and compound across the attended set). The cleanest isolated measures of that
-    mechanism are ``logit_mse`` (how K reconstruction perturbs the raw attention
-    scores — no V confound) and ``mae_konly`` (attention-output drift with K
-    quantized, V fp16). The full attention-output ``mae`` (K and V quantized) is
-    the SPEC's headline metric but is confounded by the method-agnostic V error,
-    so its rise is checked while its ordering/widening — which the V floor
-    obscures with synthetic data — are reported as diagnostics, not gates.
-
-    Core checks (drive ``overall``):
-      rise            : late full-output MAE > early (curves rise with context).
-      k_rise          : late logit_mse > early (K score error accumulates).
-      kvarn_lowest_k  : KVarN has the lowest late ``logit_mse`` among the serious
-                        trio {kivi, quarot, kvarn} (best K reconstruction in the
-                        score space the paper cares about).
-      ordering_k      : KVarN <= QuaRot <= KIVI on late logit_mse (paper Exp.1
-                        K-ordering: VarN best, Hadamard-RTN next, KIVI worst).
-      gap_negative_k  : KVarN-vs-KIVI logit_mse gap negative late (KVarN below).
-      gap_widens_k    : that (negative) K gap is MORE negative late than early
-                        (KVarN's K advantage grows with context — the headline).
-
-    Diagnostics (reported, not gating):
-      gap_negative_mae / gap_widens_mae : same on the full-output MAE gap (the V
-                        floor obscures widening here with synthetic data).
-      rtn_token_worst_mae : rtn_token has the highest late full-output MAE (wrong
-                        K axis -> worst direction reconstruction). NB rtn_token is
-                        NOT worst on logit_mse — its per-token scale preserves the
-                        dot-product magnitude — which is itself an instructive
-                        granularity finding.
-      static_below_accumulated : KVarN static late MAE <= accumulated (paper says
-                        static sits below accumulated; for block-local methods the
-                        two can nearly coincide — reported honestly).
-      fp16_zero       : fp16 control accumulated MAE ~0 everywhere (b=16 sanity).
-      *_slope / *_mean: gap slopes and windowed means for inspection.
-    """
-    quantized = [m for m in methods if m != "fp16"]
-    bmin = str(min(bits_list))
-    detail: Dict[str, Any] = {}
-
-    def tail(method: str, metric: str, regime: str = "accumulated") -> float:
-        return _tail_mean(results[bmin][method][regime][metric])
-
-    def head(method: str, metric: str, regime: str = "accumulated") -> float:
-        return _head_mean(results[bmin][method][regime][metric])
-
-    # -- rise (full output) and k_rise (logit) --
-    rise_probe = "kivi" if "kivi" in results[bmin] else (quantized[0] if quantized else None)
-    detail["rise"] = (
-        bool(tail(rise_probe, "mae") > head(rise_probe, "mae")) if rise_probe else None
-    )
-    detail["k_rise"] = (
-        bool(tail(rise_probe, "logit_mse") > head(rise_probe, "logit_mse"))
-        if rise_probe else None
-    )
-
-    trio = [m for m in ("kivi", "quarot", "kvarn") if m in results[bmin]]
-    lm = {m: tail(m, "logit_mse") for m in trio}
-
-    # -- kvarn lowest on logit_mse among the serious trio --
-    detail["kvarn_lowest_k"] = (
-        bool(lm["kvarn"] == min(lm.values())) if "kvarn" in lm else None
-    )
-
-    # -- ordering kvarn <= quarot <= kivi on logit_mse --
-    if all(m in lm for m in ("kvarn", "quarot", "kivi")):
-        tol = 1e-6
-        detail["ordering_k"] = bool(
-            lm["kvarn"] <= lm["quarot"] + tol and lm["quarot"] <= lm["kivi"] + tol
-        )
-        detail["logit_mse_tail"] = {m: float(lm[m]) for m in trio}
-    else:
-        detail["ordering_k"] = None
-
-    # -- K-driven gap (logit_mse) vs KIVI: negative + widening --
-    def _gap_checks(metric: str, suffix: str) -> None:
-        if "kivi" in methods and "kvarn" in gaps.get(bmin, {}):
-            g = gaps[bmin]["kvarn"][metric]
-            detail[f"gap_negative{suffix}"] = bool(g["gap_tail_mean"] < 0.0)
-            detail[f"gap_widens{suffix}"] = bool(g["gap_tail_mean"] < g["gap_head_mean"])
-            detail[f"gap_slope{suffix}"] = float(g["slope"])
-            detail[f"gap_head_mean{suffix}"] = float(g["gap_head_mean"])
-            detail[f"gap_tail_mean{suffix}"] = float(g["gap_tail_mean"])
-        else:
-            detail[f"gap_negative{suffix}"] = None
-            detail[f"gap_widens{suffix}"] = None
-
-    _gap_checks("logit_mse", "_k")
-    _gap_checks("mae", "_mae")
-
-    # -- diagnostics --
-    # rtn_token is worst on the FULL output (bad direction reconstruction), not on
-    # logit_mse (its per-token scale preserves dot-product magnitude).
-    if "rtn_token" in results[bmin] and quantized:
-        ft = {m: tail(m, "mae") for m in quantized}
-        detail["rtn_token_worst_mae"] = bool(ft["rtn_token"] == max(ft.values()))
-    else:
-        detail["rtn_token_worst_mae"] = None
-
-    detail["static_below_accumulated"] = (
-        bool(tail("kvarn", "mae", "static") <= tail("kvarn", "mae", "accumulated") + 1e-9)
-        if "kvarn" in results[bmin] else None
-    )
-
-    if "fp16" in results[bmin]:
-        fp16_curve = results[bmin]["fp16"]["accumulated"]["mae"]
-        detail["fp16_zero"] = bool(max(abs(x) for x in fp16_curve) < 1e-4)
-    else:
-        detail["fp16_zero"] = None
-
-    # Overall = all non-None CORE checks pass.
-    core = [
-        "rise", "k_rise", "kvarn_lowest_k", "ordering_k",
-        "gap_negative_k", "gap_widens_k",
-    ]
-    vals = [detail[k] for k in core if detail.get(k) is not None]
-    detail["overall"] = bool(len(vals) > 0 and all(vals))
-    return detail

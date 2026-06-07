@@ -591,14 +591,6 @@ def _dequant_latency(
 # ===========================================================================
 # Sub-protocol (3): memory — bits/element (actual + paper) and peak GPU mem
 # ===========================================================================
-# Reference per-method paper bit budgets at 2/2 (SPEC Exp.4 + notes); used only
-# for the matches_paper check, not as the reported value.
-_PAPER_BITS_REF = {
-    "kvarn": 2.3,
-    "kivi": 2.3,
-    "kvquant": 2.4,
-    "fp16": 16.0,
-}
 
 
 def _memory(
@@ -765,85 +757,6 @@ def _varn_convergence(
     }
 
 
-# ===========================================================================
-# matches_paper aggregation
-# ===========================================================================
-def _evaluate_matches_paper(
-    dequant: Dict[str, Any],
-    memory: Dict[str, Any],
-    varn: Dict[str, Any],
-    timing_is_reliable: bool,
-) -> Dict[str, Any]:
-    """Boolean checks against the SPEC's expected_result for Exp.4.
-
-    Timing-magnitude checks (the exact us/call numbers) are hardware-specific
-    and intentionally NOT asserted; we check the *relationships* the paper
-    claims: dequant gap <= 1.4%, KVarN ~2.3 bits/elem, Sinkhorn converges ~<=4.
-
-    The dequant-overhead check requires reliable (CUDA-event) timing; on CPU
-    (``perf_counter``) wall-time jitter dwarfs the ~1% kernel difference, so it
-    is reported as ``None`` (skipped) rather than counted as a hard failure.
-    """
-    checks: Dict[str, Any] = {}
-
-    # (1) KVarN dequant overhead vs KIVI <= 1.4%.
-    # The paper's <=1.4% is a FUSED-kernel number: KVarN adds one FMA per element
-    # plus a tiny per-group scale read. So we prefer the FUSED gap (torch.compile)
-    # when compilation succeeded, else the principled ANALYTICAL extra-traffic
-    # bound. The full gap (max_gap_pct_full, incl. inverse Hadamard) is kept in
-    # the dequant dict for reference. The check PASSES if EITHER the fused gap
-    # <= 1.4% OR the analytical bound <= 1.4%.
-    fused_ok = bool(dequant.get("fused_compile_ok", False))
-    fused_gap = dequant.get("max_gap_pct_fused", float("nan"))
-    analytical = dequant.get("max_analytical_extra_traffic_pct", float("nan"))
-
-    def _le(v: float) -> bool:
-        return v == v and v <= 1.4 + 1e-6  # finite and within bound
-
-    analytical_pass = _le(analytical)  # timing-independent, always available
-    # Fused timing is meaningful only with reliable (CUDA-event) timing AND a
-    # successful compile; on CPU/perf_counter the ~1% kernel diff is below jitter.
-    fused_pass = bool(timing_is_reliable and fused_ok and _le(fused_gap))
-
-    if timing_is_reliable:
-        checks["dequant_overhead_le_1p4pct"] = bool(fused_pass or analytical_pass)
-    elif analytical == analytical:
-        # No reliable timing, but the analytical bound needs no GPU -- use it.
-        checks["dequant_overhead_le_1p4pct"] = bool(analytical_pass)
-    else:
-        # Nothing measurable (no GPU, no analytical bound).
-        checks["dequant_overhead_le_1p4pct"] = None
-
-    # (2) KVarN ~2.3 bits/elem (paper accounting), comparable to KIVI; fp16=16.
-    kvarn_mem = memory.get("kvarn", {})
-    kivi_mem = memory.get("kivi", {})
-    fp16_mem = memory.get("fp16", {})
-    kvarn_bpe = kvarn_mem.get("paper_bits_per_element", float("nan"))
-    checks["kvarn_bits_per_element_approx_2p3"] = bool(
-        kvarn_bpe == kvarn_bpe and abs(kvarn_bpe - 2.3) <= 0.1
-    )
-    if kivi_mem:
-        kivi_bpe = kivi_mem.get("paper_bits_per_element", float("nan"))
-        checks["kvarn_comparable_to_kivi_bits"] = bool(
-            kivi_bpe == kivi_bpe and abs(kvarn_bpe - kivi_bpe) <= 0.2
-        )
-    if fp16_mem:
-        checks["fp16_bits_per_element_is_16"] = bool(
-            abs(fp16_mem.get("paper_bits_per_element", 0.0) - 16.0) <= 1e-6
-        )
-    checks["kvarn_compression_ge_6x"] = bool(
-        kvarn_mem.get("compression_vs_fp16_paper", 0.0) >= 6.0
-    )
-
-    # (3) Sinkhorn converges by ~4 iters.
-    conv = varn.get("convergence_iter", None)
-    checks["sinkhorn_converges_le_4_iters"] = bool(conv is not None and conv <= 4)
-
-    checks["all"] = all(
-        v for k, v in checks.items() if isinstance(v, bool)
-    )
-    return checks
-
 
 # ===========================================================================
 # Public entry point
@@ -937,9 +850,13 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
         sinkhorn_iters, Hkv, varn_context, D, group_size, seed, dev, dtype, warmup, iters
     )
 
-    matches_paper = _evaluate_matches_paper(
-        dequant_tbl, memory_tbl, varn_tbl, timing_is_reliable=(dev.type == "cuda")
-    )
+    # data-quality: fp16 must account to 16 bits/element (method-agnostic sanity).
+    fp16_bpe = memory_tbl.get("fp16", {}).get("paper_bits_per_element")
+    data_quality = {
+        "fp16_bits_per_element_is_16": bool(
+            fp16_bpe is not None and abs(fp16_bpe - 16.0) <= 1e-6
+        )
+    }
 
     return {
         "experiment": "exp4_throughput",
@@ -967,5 +884,5 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
         "dequant_latency": dequant_tbl,
         "memory": memory_tbl,
         "varn_convergence": varn_tbl,
-        "matches_paper": matches_paper,
+        "data_quality": data_quality,
     }

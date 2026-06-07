@@ -274,7 +274,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
 
     Returns:
         JSON-serializable dict: per-variant stats table + histogram data +
-        per-channel max/RMS pre/post Hadamard + ``matches_paper`` flags.
+        per-channel max/RMS pre/post Hadamard + per-variant outlier diagnostics.
     """
     smoke = bool(_get(args, "smoke", False))
     real = bool(_get(args, "real", False))
@@ -470,70 +470,16 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
             "K": K_stats,
             "V": V_stats,
             "topk_error_split": topk,
-            "checks": {
-                # magnitude diff collapses for VarN-bearing variants. The IQR
-                # (central spread of the per-token magnitude diff) is the metric
-                # matches_paper trusts -- robust to the shared heavy upper tail
-                # that inflates std/kurtosis for every variant.
+            "diagnostics": {
+                # Per-variant outlier diagnostics. The IQR (central spread of the
+                # per-token magnitude diff) is a robust "centered at 0" signal --
+                # immune to the shared heavy upper tail that inflates std/kurtosis.
                 "K_magnitude_diff_iqr": k_iqr,
                 "K_joint_offdiag_mass": K_stats["joint_offdiag_mass"],
                 "K_em_fraction_top5pct": em_top5_K,
                 "top5pct_count_fraction_in_K": topk["count_fraction_in_K"],
             },
         }
-
-    # ----------------------------------------------------- paper-match flags --
-    kivi = variants_out["kivi"]["checks"]
-    kvarn = variants_out["kvarn-full"]["checks"]
-
-    # (a) >98% of top-5% (pooled K+V) errors lie in K (use KIVI, the baseline
-    #     the paper's >98% claim refers to).
-    top5_in_K_ok = kivi["top5pct_count_fraction_in_K"] > 0.98
-
-    # (b) KIVI top errors are E_M-dominated (magnitude), KVarN collapses.
-    kivi_em_dominated = kivi["K_em_fraction_top5pct"] > 0.5
-    kvarn_em_collapses = (
-        kvarn["K_em_fraction_top5pct"] < kivi["K_em_fraction_top5pct"]
-    )
-
-    # (c) KVarN per-token magnitude diff tightly centered at 0: the central
-    #     spread (IQR) of d_t collapses vs KIVI (robust to the shared heavy
-    #     upper tail, which inflates std/kurtosis for every variant).
-    kvarn_magdiff_collapses = (
-        kvarn["K_magnitude_diff_iqr"] < kivi["K_magnitude_diff_iqr"]
-    )
-
-    # (d) KVarN joint density hugs the diagonal (lower off-diagonal mass).
-    kvarn_hugs_diagonal = (
-        kvarn["K_joint_offdiag_mass"] < kivi["K_joint_offdiag_mass"]
-    )
-
-    # (e) Hadamard reduces the K channel-outlier structure: the cross-channel
-    #     RMS spread (one outlier channel dominating) and the global mu proxy
-    #     both shrink. The literal per-channel max/RMS ratio is NOT expected to
-    #     drop (that within-channel token spikiness is VarN's job, not the
-    #     rotation's), so the check keys on the cross-channel / global views.
-    hadamard_reduces_incoherence = (
-        inc_reduction["K_cross_channel_rms_spread"] > 1.0
-        and inc_reduction["K_global_maxabs_rms"] > 1.0
-    )
-
-    matches_paper = {
-        "top5pct_errors_in_K_gt_98pct": bool(top5_in_K_ok),
-        "kivi_top_errors_em_dominated": bool(kivi_em_dominated),
-        "kvarn_em_fraction_collapses": bool(kvarn_em_collapses),
-        "kvarn_magnitude_diff_collapses": bool(kvarn_magdiff_collapses),
-        "kvarn_hugs_diagonal": bool(kvarn_hugs_diagonal),
-        "hadamard_reduces_incoherence": bool(hadamard_reduces_incoherence),
-        "all": bool(
-            top5_in_K_ok
-            and kivi_em_dominated
-            and kvarn_em_collapses
-            and kvarn_magdiff_collapses
-            and kvarn_hugs_diagonal
-            and hadamard_reduces_incoherence
-        ),
-    }
 
     return {
         "experiment": "exp3_outliers",
@@ -568,6 +514,5 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         "stats": variants_out,
         "incoherence_pre_post_hadamard": incoherence,
         "incoherence_reduction_factors_K": inc_reduction,
-        "matches_paper": matches_paper,
         "notes": notes,
     }

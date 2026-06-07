@@ -32,9 +32,9 @@ Public entry point::
     run(args, device) -> dict   # JSON-serializable; writes nothing itself.
 
 The returned dict carries the full method x bit-width grid plus a short
-``matches_paper`` block summarizing the qualitative / quantitative checks the
-SPEC calls out (monotonic-in-bits, 2-bit ordering, KIVI 2-bit MSE ~ 0.6650,
-">98% of top-5% K errors are magnitude").
+``data_quality`` block of method-agnostic sanity flags (MSE monotonic in
+bit-width; fp16 / 16-bit round trip ~ 0). Per-method comparison is left to the
+harness leaderboard.
 """
 
 from __future__ import annotations
@@ -72,10 +72,6 @@ METHOD_ROWS: Tuple[Tuple[str, str, Dict[str, Any]], ...] = (
     ("kvquant", "kvquant", {}),
     ("kvarn", "kvarn", {}),
 )
-
-# Paper reference numbers the SPEC asks us to compare against.
-_REF_KIVI_2BIT_MSE = 0.6650
-_REF_TOP5_K_MAG_FRACTION = 0.98  # ">98% of top-5% errors are magnitude / lie in K"
 
 
 def _trim_body_to_multiple(
@@ -297,7 +293,7 @@ def _run_grid(
 
 
 # ---------------------------------------------------------------------------
-# Paper-match summary
+# Data-quality summary
 # ---------------------------------------------------------------------------
 def _cell_mse(grid: Dict[str, Any], label: str, bits: int) -> Optional[float]:
     cell = grid.get(label, {}).get(f"b{bits}")
@@ -306,29 +302,14 @@ def _cell_mse(grid: Dict[str, Any], label: str, bits: int) -> Optional[float]:
     return cell.get("combined_mse")
 
 
-def _k_cell_mse(grid: Dict[str, Any], label: str, bits: int) -> Optional[float]:
-    cell = grid.get(label, {}).get(f"b{bits}")
-    if not isinstance(cell, dict) or "skipped" in cell:
-        return None
-    return cell["K"]["mse"]
-
-
-def _cell_bpe(grid: Dict[str, Any], label: str, bits: int) -> Optional[float]:
-    cell = grid.get(label, {}).get(f"b{bits}")
-    if not isinstance(cell, dict) or "skipped" in cell:
-        return None
-    return cell.get("bits_per_element")
-
-
-# Mixed-precision methods get an fp16 outlier escape hatch, so they can beat
-# uniform-precision methods on raw MSE at the cost of extra bits (SPEC: "KVQuant
-# improves tails but at +0.1 bits/elem overhead"). They are excluded from the
-# "KVarN is the best uniform-precision arm" claim.
-_MIXED_PRECISION = {"kvquant"}
-
-
 def _summarize(grid: Dict[str, Any]) -> Dict[str, Any]:
-    """Distill the SPEC's expected-result checks into a compact pass/fail block."""
+    """Method-agnostic data-quality checks over the reconstruction grid.
+
+    These are sanity flags on the measurement itself, NOT a verdict on any
+    method: reconstruction MSE must fall monotonically with bit-width, and the
+    fp16 / 16-bit round trip must reconstruct to ~0. Per-method comparison is
+    assembled by the harness leaderboard from the grid values.
+    """
     checks: Dict[str, Any] = {}
 
     # 1) MSE falls monotonically with bit-width for every (feasible) method.
@@ -347,123 +328,7 @@ def _summarize(grid: Dict[str, Any]) -> Dict[str, Any]:
     checks["mse_monotonic_in_bits"] = mono
     checks["mse_monotonic_all"] = bool(mono) and all(mono.values())
 
-    # 2) 2-bit ordering. The SPEC expected ladder (lower is better) is
-    #    KVarN < Hadamard-RTN(QuaRot) < KIVI < RTN-token < RTN-channel <
-    #    RTN-tensor. We evaluate this on K-MSE (the axis the paper's outlier
-    #    claims target) and split the verdict into:
-    #      * headline: KVarN < QuaRot < KIVI (the load-bearing claim that
-    #        rotation helps and VarN helps further) AND KVarN is the global
-    #        minimum K-MSE across all methods -- robust across data/scale;
-    #      * full ladder: the entire six-method chain -- more fragile on
-    #        synthetic data (e.g. KIVI@G=128 vs global RTN on persistent
-    #        channel outliers), reported but not used for the overall verdict.
-    order_labels = [
-        "kvarn", "quarot", "kivi_g128", "rtn_token", "rtn_channel", "rtn_tensor"
-    ]
-    kmse_2bit = {lbl: _k_cell_mse(grid, lbl, 2) for lbl in order_labels}
-    kmse_2bit = {k: v for k, v in kmse_2bit.items() if v is not None}
-    present = [lbl for lbl in order_labels if lbl in kmse_2bit]
-
-    def _chain_holds(chain: List[str]) -> bool:
-        seq = [lbl for lbl in chain if lbl in kmse_2bit]
-        return all(
-            kmse_2bit[seq[i]] <= kmse_2bit[seq[i + 1]] + 1e-6
-            for i in range(len(seq) - 1)
-        )
-
-    # headline: KVarN <= QuaRot <= KIVI, and KVarN is the best UNIFORM-PRECISION
-    # arm at its bit budget. KVarN must not be penalized for being cheaper, so
-    # the argmin only ranges over uniform-precision methods whose bits/element is
-    # >= KVarN's (e.g. KIVI@G=32 costs 2.75 bpe; mixed-precision KVQuant is
-    # excluded entirely). This is the faithful form of the paper's claim.
-    headline_chain = _chain_holds(["kvarn", "quarot", "kivi_g128"])
-    kvarn_k = _k_cell_mse(grid, "kvarn", 2)
-    kvarn_bpe = _cell_bpe(grid, "kvarn", 2)
-    competitors: Dict[str, float] = {}
-    for lbl in grid:
-        if lbl in ("fp16", "kvarn") or lbl in _MIXED_PRECISION:
-            continue
-        km = _k_cell_mse(grid, lbl, 2)
-        bpe = _cell_bpe(grid, lbl, 2)
-        if km is None:
-            continue
-        # only count arms that spend at least as many bits as KVarN
-        if kvarn_bpe is None or bpe is None or bpe >= kvarn_bpe - 1e-6:
-            competitors[lbl] = km
-    kvarn_best = (
-        kvarn_k is not None
-        and all(kvarn_k <= v + 1e-6 for v in competitors.values())
-    )
-    full_ladder = _chain_holds(order_labels)
-    checks["k_mse_2bit_ordering"] = {
-        "expected_full_ladder": order_labels,
-        "observed_present": present,
-        "k_mse_values": kmse_2bit,
-        "kvarn_bits_per_element": kvarn_bpe,
-        "uniform_precision_competitors_ge_bpe": competitors,
-        "headline_kvarn_lt_quarot_lt_kivi": headline_chain,
-        "kvarn_best_uniform_at_budget": kvarn_best,
-        "headline_holds": bool(headline_chain and kvarn_best),
-        "full_ladder_holds": full_ladder,
-    }
-
-    # 3) KIVI 2-bit MSE ~ 0.6650 (combined). Report both group sizes; the SPEC
-    #    number is a magnitude reference, not exact for synthetic data.
-    kivi32 = _cell_mse(grid, "kivi_g32", 2)
-    kivi128 = _cell_mse(grid, "kivi_g128", 2)
-    checks["kivi_2bit_mse"] = {
-        "g32": kivi32,
-        "g128": kivi128,
-        "reference": _REF_KIVI_2BIT_MSE,
-        # "matches" = within an order of magnitude of the reference (synthetic
-        # data scale differs from Qwen3-4B; this is the qualitative anchor).
-        "g128_within_10x": (
-            kivi128 is not None
-            and (0.1 * _REF_KIVI_2BIT_MSE) <= kivi128 <= (10.0 * _REF_KIVI_2BIT_MSE)
-        ),
-    }
-
-    # 4) ">98% of top-5% errors lie in K" and are magnitude-dominated.
-    #    Evaluate on KIVI at 2-bit (the paper's reference method).
-    kivi_cell = grid.get("kivi_g128", {}).get("b2")
-    if isinstance(kivi_cell, dict) and "skipped" not in kivi_cell:
-        split = kivi_cell["kv_split"]
-        # The ">98% in K" figure is a real-Qwen3-4B property (K's persistent
-        # channel outliers dwarf V errors). Synthetic V also carries heavy-tailed
-        # token norms, so it contributes some top-5% mass -> the synthetic
-        # fraction lands a bit below 0.98 (and rises toward it with scale). The
-        # robust, data-independent claims are: top-5% errors are K-DOMINATED
-        # (fraction > 0.5, ideally near the reference) AND magnitude-dominated
-        # (E_M is the majority of E_T within K's worst tokens).
-        frac = split["top5pct_fraction_in_K"]
-        checks["top5pct_errors_in_K"] = {
-            "fraction_in_K": frac,
-            "K_magnitude_share": split["top5pct_K_magnitude_share"],
-            "reference": _REF_TOP5_K_MAG_FRACTION,
-            "in_K_above_98pct": frac >= _REF_TOP5_K_MAG_FRACTION,
-            "K_dominated": frac > 0.5,
-            "magnitude_dominated": split["top5pct_K_magnitude_share"] >= 0.5,
-        }
-
-    # 5) VarN fixes per-token magnitude: KVarN's E_M/E_T at the top quantiles
-    #    should collapse vs KIVI's. Compare E_M/E_T at top-5% (2-bit).
-    def _em_top5(label: str) -> Optional[float]:
-        cell = grid.get(label, {}).get("b2")
-        if not isinstance(cell, dict) or "skipped" in cell:
-            return None
-        return cell["K"]["em_fraction_at_quantiles"].get("5%")
-
-    kivi_em = _em_top5("kivi_g128")
-    kvarn_em = _em_top5("kvarn")
-    checks["kvarn_collapses_magnitude_fraction"] = {
-        "kivi_g128_EM_over_ET_top5pct": kivi_em,
-        "kvarn_EM_over_ET_top5pct": kvarn_em,
-        "kvarn_below_kivi": (
-            kivi_em is not None and kvarn_em is not None and kvarn_em < kivi_em
-        ),
-    }
-
-    # 6) fp16 reference round-trips to ~0 (sanity), and every method at b=16.
+    # 2) fp16 reference round-trips to ~0 (sanity), and every method at b=16.
     fp16_mse = _cell_mse(grid, "fp16", 2)  # fp16 ignores bits -> identity
     b16_all_zero = True
     b16_vals: Dict[str, Optional[float]] = {}
@@ -501,8 +366,8 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
 
     Returns:
         JSON-serializable dict with ``config``, ``synthetic`` (grid + summary),
-        optional ``real`` (grid + summary), and a top-level ``matches_paper``
-        string distilled from the synthetic checks.
+        optional ``real`` (grid + summary), and a top-level ``data_quality``
+        block of method-agnostic sanity flags distilled from the synthetic grid.
     """
     dev = _resolve_device(device)
     smoke = bool(_get(args, "smoke", False))
@@ -594,53 +459,12 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
                 "skipped": f"{type(exc).__name__}: {exc}",
             }
 
-    # -- compact top-level paper-match verdict -----------------------------
-    out["matches_paper"] = _matches_paper_string(syn_summary)
+    # -- method-agnostic data-quality flags (not a per-method verdict) ------
+    fp16_rt = syn_summary.get("fp16_roundtrip_zero", {})
+    fp16_mse = fp16_rt.get("fp16_mse")
+    out["data_quality"] = {
+        "mse_monotonic_all": bool(syn_summary.get("mse_monotonic_all")),
+        "fp16_identity_zero": bool(fp16_mse is not None and fp16_mse <= 1e-6),
+        "all_methods_b16_zero": bool(fp16_rt.get("all_methods_b16_zero")),
+    }
     return out
-
-
-def _matches_paper_string(summary: Dict[str, Any]) -> str:
-    """One-line human-readable verdict pulled from the synthetic summary."""
-    bits = []
-    if summary.get("mse_monotonic_all"):
-        bits.append("MSE monotonic in bits: PASS")
-    else:
-        bits.append("MSE monotonic in bits: FAIL")
-
-    odr = summary.get("k_mse_2bit_ordering", {})
-    head_ok = odr.get("headline_holds")
-    ladder_ok = odr.get("full_ladder_holds")
-    bits.append(
-        f"2-bit K-MSE headline (KVarN<QuaRot<KIVI, KVarN best uniform@budget): "
-        f"{'PASS' if head_ok else 'FAIL'}"
-        f" [full ladder: {'PASS' if ladder_ok else 'PARTIAL'}]"
-    )
-
-    kivi = summary.get("kivi_2bit_mse", {})
-    if kivi.get("g128_within_10x"):
-        bits.append(f"KIVI 2-bit MSE near ref {_REF_KIVI_2BIT_MSE} (g128={kivi.get('g128'):.4g}): PASS")
-    else:
-        bits.append(f"KIVI 2-bit MSE vs ref {_REF_KIVI_2BIT_MSE} (g128={kivi.get('g128')}): CHECK")
-
-    top5 = summary.get("top5pct_errors_in_K", {})
-    if top5:
-        kdom = top5.get("K_dominated")
-        mag = top5.get("magnitude_dominated")
-        in_k = top5.get("in_K_above_98pct")
-        bits.append(
-            f"top-5% errors K-dominated: {'PASS' if kdom else 'FAIL'} "
-            f"(frac={top5.get('fraction_in_K'):.3f}, ref>=0.98 -> {'met' if in_k else 'approached'}); "
-            f"magnitude-dominated: {'PASS' if mag else 'FAIL'}"
-        )
-
-    coll = summary.get("kvarn_collapses_magnitude_fraction", {})
-    if coll.get("kvarn_below_kivi") is not None:
-        bits.append(
-            f"KVarN collapses top-5% E_M/E_T vs KIVI: "
-            f"{'PASS' if coll.get('kvarn_below_kivi') else 'FAIL'}"
-        )
-
-    fp = summary.get("fp16_roundtrip_zero", {})
-    bits.append(f"b=16 round-trip ~0 for all methods: {'PASS' if fp.get('all_methods_b16_zero') else 'FAIL'}")
-
-    return " | ".join(bits)
