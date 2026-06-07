@@ -257,25 +257,31 @@ The pinned image targets `torch 2.4.0 / CUDA 12.4.1`; any Hopper/Ada GPU works.
 ```
 <repo root>/
   run_all.py                       # harness CLI (entry point)
+  multi_seed_runner.py             # multi-seed mean±CI leaderboard
   requirements.txt
-  README.md
-  results/
-    plots.py                       # optional matplotlib figures
-    exp{N}_{synthetic|real}.json   # written by run_all.py
-    summary.json                   # rankings + data_quality + method_fidelity
+  README.md   RESULTS.md           # overview + results digest
+  LICENSE     NOTICE               # Apache-2.0 text + attribution
+  docs/
+    PAPERS.md                      # per-method sources + simplifications
+    ADDING_METHODS.md              # how to add a quantizer
+  kvqbench/
+    common.py                      # hadamard, packing, RTN, Lloyd-Max, VarN, metrics
+    data.py                        # synthetic + real KV
+    SPEC.txt                       # benchmark methodology (paper distillation)
+    methods/                       # base ABC + 11 quantizers + registry
+      kvarn/reference/             # vendored huawei-csl KVarN source (Apache-2.0 provenance)
+    experiments/                   # exp1..exp4 + kvarn_deepdive, each run(args, device)->dict
+  results/                         # generated output (gitignored, except plots.py)
+    plots.py                       # matplotlib figures (tracked source)
+    exp{N}_{synthetic|real}.json   # per-experiment output
+    summary.json                   # rankings + pareto + data_quality + method_fidelity
     leaderboard.json               # standalone leaderboard deliverable
+    multi_seed_leaderboard.json    # mean±CI (from multi_seed_runner.py)
   scripts/
+    run_on_runpod.sh               # one command: create pod → sync → run → pull → terminate
     remote_run.sh                  # runs ON the pod
     runpod_ctl.py                  # RunPod GraphQL control CLI (local)
-  remote/
-    id_ed25519, id_ed25519.pub     # SSH keypair for the pod (gitignored private)
-  kvqbench/
-    common.py                      # hadamard, packing, RTN, variance_normalize, metrics
-    data.py                        # synthetic + real KV
-    methods/                       # base ABC + 11 quantizers + registry
-      kvarn/reference/             # vendored huawei-csl KVarN source (provenance)
-    experiments/                   # exp1..exp4, each run(args, device)->dict
-    SPEC.txt                       # benchmark methodology (paper distillation)
+  remote/                          # SSH keypair + API key (gitignored, never committed)
 ```
 
 ---
