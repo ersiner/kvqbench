@@ -402,6 +402,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--real-model", default="Qwen/Qwen3-4B", dest="real_model",
         help="HF model id for real-KV capture (must be ungated, e.g. Qwen3/Qwen2.5).",
     )
+    p.add_argument(
+        "--methods", type=str, default=None,
+        help="Comma-separated registry method names to run (applies to "
+             "exp1/exp2/exp4; exp3 is a fixed ablation set). Omit to use each "
+             "experiment's curated default.",
+    )
     return p.parse_args(argv)
 
 
@@ -423,6 +429,15 @@ def _parse_experiment_ids(spec: str) -> List[int]:
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    # Parse --methods into a list on the namespace (forwarded to every
+    # experiment). With no --methods, REMOVE the attribute so each experiment's
+    # ``_get(args, 'methods', <curated default>)`` falls through to its default
+    # and behaves EXACTLY as before (the experiments read the attribute via
+    # getattr, whose default only fires when the attribute is absent).
+    if isinstance(args.methods, str) and args.methods.strip():
+        args.methods = [m.strip() for m in args.methods.split(",") if m.strip()]
+    else:
+        delattr(args, "methods")
     exp_ids = _parse_experiment_ids(args.experiments)
     device = resolve_device(args.device)
     out_dir = os.path.abspath(args.out)

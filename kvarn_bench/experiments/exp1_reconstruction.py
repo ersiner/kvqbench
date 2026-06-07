@@ -45,7 +45,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 from .. import common, data
-from ..methods import build
+from ..methods import build, validate_methods
 from ._runtime import (
     get_arg as _get,
     resolve_device as _resolve_device,
@@ -271,15 +271,18 @@ def _run_grid(
     draws: List[Tuple[torch.Tensor, torch.Tensor]],
     sink: int,
     residual: int,
+    rows: Tuple[Tuple[str, str, Dict[str, Any]], ...] = METHOD_ROWS,
 ) -> Dict[str, Dict[str, Any]]:
-    """Build the full method x bit-width grid, averaging metrics over ``draws``.
+    """Build the method x bit-width grid over ``rows``, averaging over ``draws``.
 
     ``draws`` is a list of (K, V) tensors (one per seed for synthetic, or a
-    single real capture). Returns ``{row_label: {bits_str: metric_block}}``;
-    infeasible (method, bits) cells carry ``{"skipped": reason}``.
+    single real capture). ``rows`` defaults to the full curated ``METHOD_ROWS``;
+    callers may pass a subset (e.g. honoring ``--methods``). Returns
+    ``{row_label: {bits_str: metric_block}}``; infeasible (method, bits) cells
+    carry ``{"skipped": reason}``.
     """
     grid: Dict[str, Dict[str, Any]] = {}
-    for name, label, extra in METHOD_ROWS:
+    for name, label, extra in rows:
         grid[label] = {"method": name, "config": dict(extra)}
         for b in BIT_WIDTHS:
             per_seed: List[Dict[str, Any]] = []
@@ -512,6 +515,19 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     dev = _resolve_device(device)
     smoke = bool(_get(args, "smoke", False))
 
+    # REGISTRY is the source of method validity. Drift-guard: every curated row's
+    # registry name (tuple field 0) must be a real registered method, so a future
+    # mis-named row fails loudly. Then honor an OPTIONAL --methods request by
+    # selecting the curated rows whose registry name was requested (keeps KIVI's
+    # dual g32/g128 rows when 'kivi' is asked); no request -> full METHOD_ROWS.
+    validate_methods([r[0] for r in METHOD_ROWS])
+    req = _get(args, "methods", None)
+    if req:
+        validate_methods(list(req))
+        rows = tuple(r for r in METHOD_ROWS if r[0] in set(req))
+    else:
+        rows = METHOD_ROWS
+
     base_seed = int(_get(args, "seed", 0))
     n_seeds = int(_get(args, "n_seeds", 2 if smoke else 8))
     B = int(_get(args, "B", 1))
@@ -546,7 +562,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         )
         draws.append((K, V))
 
-    syn_grid = _run_grid(draws, sink, residual)
+    syn_grid = _run_grid(draws, sink, residual, rows)
     syn_summary = _summarize(syn_grid)
 
     out: Dict[str, Any] = {
@@ -572,7 +588,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
             # multiple of G so the grouped K-paths stay feasible (KIVI/KVarN).
             Kr = _trim_body_to_multiple(Kr, sink, residual, multiple=128)
             Vr = _trim_body_to_multiple(Vr, sink, residual, multiple=128)
-            real_grid = _run_grid([(Kr, Vr)], sink, residual)
+            real_grid = _run_grid([(Kr, Vr)], sink, residual, rows)
             real_summary = _summarize(real_grid)
             out["real"] = {
                 "model": real_model,

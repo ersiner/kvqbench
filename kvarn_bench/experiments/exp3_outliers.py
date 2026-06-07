@@ -38,7 +38,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 from .. import common, data
-from ..methods import build
+from ..methods import build, validate_methods
 from ._runtime import (
     get_arg as _get,
     resolve_device as _resolve_device,
@@ -46,7 +46,11 @@ from ._runtime import (
 )
 
 # Ablation variants, in report order (resolved to quantizers by _build_variant).
+# These are ABLATIONS, not registry method names, so exp3 does NOT honor
+# --methods. _build_variant resolves them to the registry classes 'kivi' and
+# 'kvarn'; drift-guard those names so registry renames fail loudly here.
 _VARIANTS: List[str] = ["kivi", "hadamard-only", "varn-only", "kvarn-full"]
+validate_methods(["kivi", "kvarn"])
 
 # Top quantiles for the E_M/E_T decomposition (SPEC: 0.1, 1, 5, 10, 50 %).
 _QUANTILES: Tuple[float, ...] = (0.001, 0.01, 0.05, 0.10, 0.50)

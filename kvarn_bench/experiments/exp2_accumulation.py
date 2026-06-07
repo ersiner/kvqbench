@@ -469,6 +469,10 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     methods = list(_get(args, "methods", list(_DEFAULT_METHODS)))
     if _get(args, "include_kvquant", False) and "kvquant" not in methods:
         methods.append("kvquant")
+    # REGISTRY is the source of method validity: a typo (e.g. via --methods) fails
+    # loudly here instead of as a raw KeyError inside build(). No-op for defaults.
+    from ..methods import validate_methods
+    validate_methods(methods)
     bits_list = [int(b) for b in _get(args, "bits", list(_DEFAULT_BITS))]
 
     seeds = _get(args, "seeds", None)

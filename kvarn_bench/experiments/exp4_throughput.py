@@ -68,7 +68,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import torch
 
 from .. import common, data
-from ..methods import REGISTRY, build
+from ..methods import REGISTRY, build, validate_methods
 from ..methods.base import state_tensor_bytes
 from ._runtime import (
     get_arg as _get,
@@ -928,6 +928,10 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
     default_methods = ["fp16", "kivi", "quarot", "kvquant", "kvarn",
                        "rtn_token", "rtn_channel", "rtn_tensor"]
     methods = list(_get(args, "methods", default_methods))
+    # Explicit method requests (e.g. via --methods) must name real registry
+    # methods: validate BEFORE the in-REGISTRY filter so a typo fails loudly
+    # rather than being silently dropped. Defaults are all valid -> no-op.
+    validate_methods(methods)
     methods = [m for m in methods if m in REGISTRY]
 
     if smoke:

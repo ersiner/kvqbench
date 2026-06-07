@@ -43,11 +43,25 @@ def list_methods() -> List[str]:
     return sorted(REGISTRY.keys())
 
 
+def validate_methods(names: List[str]) -> List[str]:
+    """Validate that every name in ``names`` is a registered method.
+
+    REGISTRY is the single source of truth for method *validity*. Raises a clear
+    ``ValueError`` listing the offending names (and the known set) if any name is
+    not registered; otherwise returns ``names`` unchanged.
+    """
+    bad = [n for n in names if n not in REGISTRY]
+    if bad:
+        raise ValueError(f"unknown method(s): {bad}; known: {sorted(REGISTRY)}")
+    return names
+
+
 __all__ = [
     "Quantizer",
     "REGISTRY",
     "build",
     "list_methods",
+    "validate_methods",
     "FP16Ref",
     "RTNPerTensor",
     "RTNPerToken",
