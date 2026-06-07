@@ -34,8 +34,8 @@ the quantized ``a_q``; metrics vs context length t:
     attention-WEIGHT error);
   * ``logit_mse``: ``mean(|q.K^T - q.Kq^T|^2)`` — the pure K-driven score
     perturbation (SPEC diagnostic; the cleanest accumulation signal);
-  * the signed paired gap ``metric_method - metric_kivi`` (per metric) and its
-    slope vs t.
+  * the signed paired gap ``metric_method - metric_fp16`` (per metric) and its
+    slope vs t (fp16 is the lossless reference, so this is absolute added error).
 
 Query design: the paper's queries are real (semantically peaked); a naive
 ``N(0,I)`` query on synthetic data gives near-uniform attention that averages
@@ -76,8 +76,8 @@ from ._runtime import (
 )
 
 
-# Methods exercised in this experiment. fp16 is the (=0) control; kivi is the
-# baseline the signed gap is measured against; kvquant is optional.
+# Methods exercised in this experiment. fp16 is the (=0) lossless reference the
+# signed gap is measured against; kvquant is optional.
 _DEFAULT_METHODS = ["fp16", "rtn_token", "kivi", "quarot", "kvarn"]
 _DEFAULT_BITS = [2, 3, 4]
 
@@ -566,28 +566,29 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
                 "static": _avg_curves(stat_per_seed),
             }
 
-    # ---- signed gap vs KIVI + slope-of-gap ------------------------------
-    # gap_method(t) = metric_method(t) - metric_kivi(t), accumulated regime.
-    # The SPEC's headline signed gap is on attention-output MAE; we also track the
-    # K-driven signals (mae_konly, logit_mse) where the accumulation/widening the
-    # paper isolates is cleanest (no V confound).
+    # ---- signed gap vs FP16 + slope-of-gap ------------------------------
+    # gap_method(t) = metric_method(t) - metric_fp16(t), accumulated regime.
+    # fp16 is the lossless reference (its accumulated error is ~0), so this is the
+    # absolute attention-output error each method adds over the unquantized cache
+    # -- a method-symmetric baseline. Tracked on the attention-output MAE plus the
+    # K-driven signals (mae_konly, logit_mse).
     gap_metrics = ("mae", "mae_konly", "logit_mse")
     gaps: Dict[str, Dict[str, Any]] = {}
     xsteps = [float(s) for s in steps]
-    have_kivi = "kivi" in methods
+    have_fp16 = "fp16" in methods
     for b in bits_list:
         bkey = str(b)
         gaps[bkey] = {}
-        if not have_kivi:
+        if not have_fp16:
             continue
         for m in methods:
-            if m == "kivi":
+            if m == "fp16":
                 continue
             per_metric: Dict[str, Any] = {}
             for mt in gap_metrics:
-                kivi_c = results[bkey]["kivi"]["accumulated"][mt]
+                fp16_c = results[bkey]["fp16"]["accumulated"][mt]
                 m_c = results[bkey][m]["accumulated"][mt]
-                gap = [mm - kk for mm, kk in zip(m_c, kivi_c)]
+                gap = [mm - rr for mm, rr in zip(m_c, fp16_c)]
                 n = len(gap)
                 third = max(1, n // 3)
                 per_metric[mt] = {
@@ -630,7 +631,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         },
         "eval_steps": steps,
         "curves": results,
-        "gap_vs_kivi": gaps,
+        "gap_to_fp16": gaps,
         "data_quality": {"fp16_accumulated_mae_zero": fp16_zero},
     }
 

@@ -230,9 +230,9 @@ def _summary_exp2(res: Dict[str, Any]) -> None:
     curves = res.get("curves", {})
     steps = res.get("eval_steps", [])
     last = steps[-1] if steps else "?"
-    headers = ["bits", "method", "acc_MAE@last", "static_MAE@last", "gap_vs_kivi@last"]
+    headers = ["bits", "method", "acc_MAE@last", "static_MAE@last", "gap_to_fp16@last"]
     rows: List[List[Any]] = []
-    gaps = res.get("gap_vs_kivi", {})
+    gaps = res.get("gap_to_fp16", {})
     for bkey, methods in curves.items():
         for m, regimes in methods.items():
             acc = _safe(regimes, "accumulated", "mae", default=[])
@@ -275,7 +275,7 @@ def _summary_exp3(res: Dict[str, Any]) -> None:
 
 def _summary_exp4(res: Dict[str, Any]) -> None:
     mem = res.get("memory", {})
-    headers = ["method", "paper_bpe", "eff_bpe", "compress_vs_fp16", "state_bytes"]
+    headers = ["method", "nominal_bpe", "eff_bpe", "compress_vs_fp16", "state_bytes"]
     rows: List[List[Any]] = []
     # memory is keyed by method name; the row dict carries no 'method' field, so
     # the dict key IS the method label.
@@ -285,28 +285,26 @@ def _summary_exp4(res: Dict[str, Any]) -> None:
             continue
         rows.append([
             blk.get("method", label),
-            blk.get("paper_bits_per_element"),
+            blk.get("method_bits_per_element", blk.get("paper_bits_per_element")),
             blk.get("effective_bits_per_element"),
-            blk.get("compression_vs_fp16_paper"),
+            blk.get("compression_vs_fp16", blk.get("compression_vs_fp16_paper")),
             blk.get("state_bytes_total"),
         ])
     _print_table("Exp4 — memory / bits-per-element", headers, rows)
 
-    # dequant KIVI-vs-KVarN gap: exp4 reports per-context dicts plus two scalars.
-    # The headline "<=1.4%" number is the FUSED gap (KVarN dual-scale fused
-    # dequant vs KIVI single-scale, both via torch.compile); max_gap_pct aliases
-    # it. The full gap (incl. the inverse Hadamard, folded into the query in
-    # deployment) is shown for reference only.
+    # KVarN-vs-KIVI dequant overhead gap: deep-dive only (absent in the neutral
+    # default), so print it only when exp4 actually emitted it.
     deq = res.get("dequant_latency", {})
     gap = _safe(deq, "max_gap_pct_fused")
     if not isinstance(gap, (int, float)):
         gap = _safe(deq, "max_gap_pct")  # back-compat fallback
     gap_full = _safe(deq, "max_gap_pct_full")
-    print()
-    print("  dequant KVarN-vs-KIVI max gap (fused, Fig.11): " + _fmt(gap) +
-          ("%" if isinstance(gap, (int, float)) else ""))
-    print("  dequant KVarN-vs-KIVI max gap (full, incl. inverse Hadamard): " +
-          _fmt(gap_full) + ("%" if isinstance(gap_full, (int, float)) else ""))
+    if isinstance(gap, (int, float)) or isinstance(gap_full, (int, float)):
+        print()
+        print("  [deep-dive] dequant KVarN-vs-KIVI max gap (fused, Fig.11): " +
+              _fmt(gap) + ("%" if isinstance(gap, (int, float)) else ""))
+        print("  [deep-dive] dequant KVarN-vs-KIVI max gap (full, incl. inverse Hadamard): " +
+              _fmt(gap_full) + ("%" if isinstance(gap_full, (int, float)) else ""))
     print("  timing backend: " + str(_safe(res, "config", "timing_backend")))
     _print_data_quality(res.get("data_quality"))
 
@@ -569,8 +567,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument(
         "--methods", type=str, default=None,
         help="Comma-separated registry method names to run (applies to "
-             "exp1/exp2/exp4; exp3 is a fixed ablation set). Omit to use each "
-             "experiment's curated default.",
+             "exp1/exp2/exp3/exp4). Omit to use each experiment's curated default "
+             "(all registry methods for exp3).",
+    )
+    p.add_argument(
+        "--kvarn-deepdive", action="store_true", dest="kvarn_deepdive",
+        help="Opt-in KVarN-specific deep dive: runs the Hadamard/VarN component "
+             "ablation module and enables exp4's KVarN-vs-KIVI fused-dequant gap + "
+             "Sinkhorn-convergence sub-protocols (off by default; not part of the "
+             "neutral leaderboard).",
     )
     return p.parse_args(argv)
 
@@ -795,6 +800,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     _print_fidelity_table(fidelity)
     print(f"  summary written       : {summary_path}")
     print(f"  leaderboard written   : {leaderboard_path}")
+
+    # ----- optional KVarN deep-dive (opt-in; NOT part of the neutral leaderboard) -
+    if getattr(args, "kvarn_deepdive", False):
+        print()
+        print("-" * 72)
+        print("[kvarn-deepdive] KVarN component ablation — running ...")
+        print("-" * 72)
+        try:
+            from kvqbench.experiments import kvarn_deepdive
+            dd = kvarn_deepdive.run(args, device)
+        except Exception as exc:
+            import traceback
+            print(f"[kvarn-deepdive] ERROR: {type(exc).__name__}: {exc}")
+            dd = {"experiment": "kvarn_deepdive",
+                  "error": f"{type(exc).__name__}: {exc}",
+                  "traceback": traceback.format_exc()}
+        dd_path = os.path.join(out_dir, f"kvarn_deepdive_{suffix}.json")
+        write_json(dd_path, dd)
+        if not args.no_tables and not dd.get("error"):
+            try:
+                _summary_exp3(dd)  # deep-dive mirrors exp3's stats structure
+            except Exception as exc:
+                print(f"[kvarn-deepdive] (summary print skipped: {type(exc).__name__}: {exc})")
+        print(f"[kvarn-deepdive] done -> {dd_path}")
 
     # ----- optional plots -------------------------------------------------
     if args.plots:

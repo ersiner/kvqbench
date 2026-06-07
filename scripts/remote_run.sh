@@ -105,6 +105,14 @@ if ! ${PY} run_all.py --smoke --seed "${SEED}" --out results/; then
 fi
 echo "Smoke test PASSED."
 
+# Deep-dive smoke: exercise the opt-in KVarN ablation module + exp4's
+# fused-dequant / Sinkhorn-convergence sub-protocols (NOT part of the neutral
+# suite). Non-fatal — a failure here must not block the neutral run.
+section "Deep-dive smoke (python run_all.py --smoke --kvarn-deepdive)"
+${PY} run_all.py --smoke --kvarn-deepdive --seed "${SEED}" --out results/ \
+  && echo "Deep-dive smoke PASSED." \
+  || echo "WARN: --kvarn-deepdive smoke failed (opt-in; neutral suite unaffected)."
+
 # ---------------------------------------------------------------------------
 # 4) full synthetic run
 # ---------------------------------------------------------------------------

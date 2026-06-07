@@ -1,29 +1,26 @@
 """kvqbench.experiments.exp3_outliers — Experiment 3.
 
 Token-scale outlier analysis (magnitude vs direction; channel-outlier joint
-density). Reproduces the paper's Fig.1a/1b and Fig.8 at tensor level.
+density), computed symmetrically for every registry method.
 
-Protocol (SPEC experiments[2]):
-  1. Take K (and V) tiles -- real Qwen3-4B KV on wikitext-2 preferred, synthetic
-     fallback (the synthetic generator already reproduces heavy-tailed per-token
-     norms + persistent K outlier channels).
-  2. For each quantizer variant {KIVI, Hadamard-only (HK), VarN-only (no
-     Hadamard), KVarN-full} at 2-bit, run a quantize->dequantize round trip.
+Protocol:
+  1. Take K (and V) tiles -- real Qwen3-4B KV preferred, synthetic fallback (the
+     synthetic generator reproduces heavy-tailed per-token norms + persistent K
+     outlier channels, using the SHARED data defaults -- no tuned regime).
+  2. For each registry method (honoring --methods; default all) at 2-bit, run a
+     quantize->dequantize round trip.
   3. Per-token magnitude difference d_t = ||quant(K_t)||^2 - ||K_t||^2: density
-     stats (std, kurtosis, quantiles) -- expect KVarN ~0, KIVI heavy-tailed.
+     stats (std, kurtosis, quantiles, central IQR).
   4. Joint 2D density: ||K_dq||_2 (y) vs ||K||_2 (x), both log; off-diagonal mass
      measured as mean |log(||K_dq||) - log(||K||)|.
   5. Error decomposition: fraction of top-k% largest E_T attributable to E_M
      (magnitude) at k in {0.1,1,5,10,50}%.
-  6. Ablation: KIVI vs HK vs VarN(K) vs KVarN.
-  7. Channel-outlier structure pre/post Hadamard: per-channel max-abs/RMS ratio
-     (incoherence proxy) BEFORE vs AFTER rotation.
+  6. Channel-outlier structure pre/post Hadamard: per-channel max-abs/RMS ratio
+     (incoherence proxy) BEFORE vs AFTER rotation (a data property; method-independent).
 
-Variant -> quantizer mapping (all at 2-bit, group_size=128):
-  kivi          -> KIVI                          (no rotation, no VarN)
-  hadamard-only -> KVarN(use_varn=False)         (Hadamard + per-row RTN, no VarN)
-  varn-only     -> KVarN(use_hadamard=False)     (VarN + per-row RTN, no rotation)
-  kvarn-full    -> KVarN(use_hadamard=True, use_varn=True)
+The KVarN-component ablation (KIVI vs Hadamard-only vs VarN-only vs full KVarN,
+at a stronger injected-outlier regime) lives in the optional
+``kvqbench/experiments/kvarn_deepdive.py`` module, not here.
 
 The module is pure analysis: ``run(args, device) -> dict`` returns a
 JSON-serializable result and writes nothing (the harness persists it). All
@@ -38,46 +35,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import torch
 
 from .. import common, data
-from ..methods import build, validate_methods
+from ..methods import REGISTRY, build, validate_methods
 from ._runtime import (
     get_arg as _get,
     resolve_device as _resolve_device,
     seed_everything as _seed_everything,
 )
 
-# Ablation variants, in report order (resolved to quantizers by _build_variant).
-# These are ABLATIONS, not registry method names, so exp3 does NOT honor
-# --methods. _build_variant resolves them to the registry classes 'kivi' and
-# 'kvarn'; drift-guard those names so registry renames fail loudly here.
-_VARIANTS: List[str] = ["kivi", "hadamard-only", "varn-only", "kvarn-full"]
-validate_methods(["kivi", "kvarn"])
-
 # Top quantiles for the E_M/E_T decomposition (SPEC: 0.1, 1, 5, 10, 50 %).
 _QUANTILES: Tuple[float, ...] = (0.001, 0.01, 0.05, 0.10, 0.50)
-
-
-def _build_variant(
-    name: str, k_bits: int, v_bits: int, group_size: int, sinkhorn_iters: int
-):
-    """Instantiate the quantizer for a variant at the given bit-width."""
-    if name == "kivi":
-        return build("kivi", k_bits=k_bits, v_bits=v_bits, group_size=group_size)
-    if name == "hadamard-only":
-        return build(
-            "kvarn", k_bits=k_bits, v_bits=v_bits, group_size=group_size,
-            use_hadamard=True, use_varn=False, sinkhorn_iters=sinkhorn_iters,
-        )
-    if name == "varn-only":
-        return build(
-            "kvarn", k_bits=k_bits, v_bits=v_bits, group_size=group_size,
-            use_hadamard=False, use_varn=True, sinkhorn_iters=sinkhorn_iters,
-        )
-    if name == "kvarn-full":
-        return build(
-            "kvarn", k_bits=k_bits, v_bits=v_bits, group_size=group_size,
-            use_hadamard=True, use_varn=True, sinkhorn_iters=sinkhorn_iters,
-        )
-    raise ValueError(f"unknown variant {name!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -246,6 +212,111 @@ def _topk_in_k_fraction(
 
 
 # ---------------------------------------------------------------------------
+# per-quantizer outlier statistics (shared by exp3 and the kvarn deep-dive)
+# ---------------------------------------------------------------------------
+def _method_outlier_stats(
+    quant: Any,
+    sources: List[Tuple[torch.Tensor, torch.Tensor]],
+    hist_bins: int,
+    joint_bins: int,
+) -> Dict[str, Any]:
+    """Round-trip ``quant`` over ``sources`` and pool the per-token outlier stats.
+
+    Method-agnostic: works for any Quantizer. Returns the per-method block
+    ``{K, V, topk_error_split, diagnostics}`` -- the structure exp3 reports per
+    registry method and the kvarn deep-dive reports per ablation variant.
+    """
+    d_t_K_pool: List[torch.Tensor] = []
+    d_t_V_pool: List[torch.Tensor] = []
+    nref_K_pool: List[torch.Tensor] = []
+    ndq_K_pool: List[torch.Tensor] = []
+    nref_V_pool: List[torch.Tensor] = []
+    ndq_V_pool: List[torch.Tensor] = []
+    EM_K_pool: List[torch.Tensor] = []
+    ET_K_pool: List[torch.Tensor] = []
+    EM_V_pool: List[torch.Tensor] = []
+    ET_V_pool: List[torch.Tensor] = []
+
+    for (K, V) in sources:
+        K_hat, V_hat = quant.quantize_dequantize(K, V)
+        Kf, Khf = K.to(torch.float32), K_hat.to(torch.float32)
+        Vf, Vhf = V.to(torch.float32), V_hat.to(torch.float32)
+
+        nrK = torch.linalg.vector_norm(Kf, dim=-1)
+        ndK = torch.linalg.vector_norm(Khf, dim=-1)
+        nrV = torch.linalg.vector_norm(Vf, dim=-1)
+        ndV = torch.linalg.vector_norm(Vhf, dim=-1)
+        d_t_K_pool.append((ndK ** 2 - nrK ** 2).reshape(-1))
+        d_t_V_pool.append((ndV ** 2 - nrV ** 2).reshape(-1))
+        nref_K_pool.append(nrK.reshape(-1))
+        ndq_K_pool.append(ndK.reshape(-1))
+        nref_V_pool.append(nrV.reshape(-1))
+        ndq_V_pool.append(ndV.reshape(-1))
+
+        EMK, _, ETK = common.mag_dir_decompose(Kf, Khf)
+        EMV, _, ETV = common.mag_dir_decompose(Vf, Vhf)
+        EM_K_pool.append(EMK.reshape(-1)); ET_K_pool.append(ETK.reshape(-1))
+        EM_V_pool.append(EMV.reshape(-1)); ET_V_pool.append(ETV.reshape(-1))
+
+    d_t_K = torch.cat(d_t_K_pool); d_t_V = torch.cat(d_t_V_pool)
+    nref_K = torch.cat(nref_K_pool); ndq_K = torch.cat(ndq_K_pool)
+    nref_V = torch.cat(nref_V_pool); ndq_V = torch.cat(ndq_V_pool)
+    EM_K = torch.cat(EM_K_pool); ET_K = torch.cat(ET_K_pool)
+    EM_V = torch.cat(EM_V_pool); ET_V = torch.cat(ET_V_pool)
+
+    D = int(sources[0][0].shape[-1])
+    rel_d_t_K = d_t_K / (nref_K ** 2).clamp_min(1e-12)
+    rel_d_t_V = d_t_V / (nref_V ** 2).clamp_min(1e-12)
+
+    em_frac_K = common.em_fraction_at_quantiles(EM_K, ET_K, _QUANTILES)
+    em_frac_V = common.em_fraction_at_quantiles(EM_V, ET_V, _QUANTILES)
+
+    K_stats = {
+        "magnitude_diff_stats": _density_stats(d_t_K),
+        "magnitude_diff_hist": _histogram(d_t_K, hist_bins),
+        "rel_magnitude_diff_stats": _density_stats(rel_d_t_K),
+        "joint_offdiag_mass": _joint_offdiag_mass(nref_K, ndq_K),
+        "joint_density_2d": _joint_density_2d(nref_K, ndq_K, joint_bins),
+        "em_fraction_at_quantiles": {f"{k:.3f}": v for k, v in em_frac_K.items()},
+        "E_M_total": float(EM_K.sum().item()),
+        "E_T_total": float(ET_K.sum().item()),
+        # mean per-token squared error == elementwise MSE * D, kept as the
+        # method's reconstruction-error scalar for the K tensor.
+        "mse": float((ET_K.mean() / float(D)).item()),
+    }
+    V_stats = {
+        "magnitude_diff_stats": _density_stats(d_t_V),
+        "magnitude_diff_hist": _histogram(d_t_V, hist_bins),
+        "rel_magnitude_diff_stats": _density_stats(rel_d_t_V),
+        "joint_offdiag_mass": _joint_offdiag_mass(nref_V, ndq_V),
+        "joint_density_2d": _joint_density_2d(nref_V, ndq_V, joint_bins),
+        "em_fraction_at_quantiles": {f"{k:.3f}": v for k, v in em_frac_V.items()},
+        "E_M_total": float(EM_V.sum().item()),
+        "E_T_total": float(ET_V.sum().item()),
+        "mse": float((ET_V.mean() / float(D)).item()),
+    }
+
+    topk = _topk_in_k_fraction(ET_K, ET_V, frac=0.05)
+    em_top5_K = float(em_frac_K[0.05])
+    kq = K_stats["magnitude_diff_stats"]["quantiles"]
+    k_iqr = float(kq["0.750"]) - float(kq["0.250"])
+    return {
+        "K": K_stats,
+        "V": V_stats,
+        "topk_error_split": topk,
+        "diagnostics": {
+            # Per-method outlier diagnostics. The IQR (central spread of the
+            # per-token magnitude diff) is a robust "centered at 0" signal --
+            # immune to the shared heavy upper tail that inflates std/kurtosis.
+            "K_magnitude_diff_iqr": k_iqr,
+            "K_joint_offdiag_mass": K_stats["joint_offdiag_mass"],
+            "K_em_fraction_top5pct": em_top5_K,
+            "top5pct_count_fraction_in_K": topk["count_fraction_in_K"],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
@@ -262,19 +333,17 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
                              are pooled across seeds). Real mode uses 1.
         B, Hkv, T, D (int):  synthetic tensor shape (defaults 1, 8, 2048, 128).
         group_size (int):    quantization group (default 128; must divide T).
-        k_bits, v_bits (int):bit-width (default 2 -- the paper's headline).
-        channel_gain (float):synthetic K outlier-channel gain (default 16.0,
-                             chosen to reproduce the paper's >98%-top-5%-in-K
-                             regime; the data generator's own default is 8.0).
-        outlier_channels(int):number of persistent K outlier channels (default 4).
-        sinkhorn_iters (int):VarN iterations (default 16).
+        k_bits, v_bits (int):bit-width (default 2).
+        methods (list):      registry method names to sweep (default: all). The
+                             outlier diagnostics are computed per method.
+        sinkhorn_iters (int):VarN iterations for KVarN (default 16).
         hist_bins (int):     1-D histogram bins (default 128).
         joint_bins (int):    2-D joint-density bins per axis (default 48).
         model_id (str):      HF model id for real capture.
 
     Returns:
-        JSON-serializable dict: per-variant stats table + histogram data +
-        per-channel max/RMS pre/post Hadamard + per-variant outlier diagnostics.
+        JSON-serializable dict: per-method stats table + histogram data +
+        per-channel max/RMS pre/post Hadamard + per-method outlier diagnostics.
     """
     smoke = bool(_get(args, "smoke", False))
     real = bool(_get(args, "real", False))
@@ -286,14 +355,13 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     hist_bins = int(_get(args, "hist_bins", 64 if smoke else 128))
     joint_bins = int(_get(args, "joint_bins", 24 if smoke else 48))
     model_id = _get(args, "model_id", "Qwen/Qwen3-4B")
-    # Synthetic K outlier strength. The paper's ">98% of top-5% errors lie in K"
-    # is measured on REAL Qwen3-4B, whose K outlier channels are very extreme;
-    # reproducing that regime synthetically needs stronger injected outliers than
-    # the data generator's gentle defaults (gain=8, 3 channels -> ~94% in K).
-    # Defaults here reproduce the paper regime; pass channel_gain/outlier_channels
-    # to dial it back. (The shared data.make_synthetic_kv defaults are untouched.)
-    channel_gain = float(_get(args, "channel_gain", 16.0))
-    outlier_channels = int(_get(args, "outlier_channels", 4))
+    # Symmetric sweep over all registry methods (honor --methods; default all).
+    # exp3 uses the SHARED synthetic data defaults -- no method-favoring tuned
+    # outlier regime is baked into the neutral benchmark. The KVarN-component
+    # ablation at a stronger channel_gain lives in the optional kvarn_deepdive
+    # module (kvqbench/experiments/kvarn_deepdive.py).
+    methods = list(_get(args, "methods", list(REGISTRY.keys())))
+    validate_methods(methods)
 
     if smoke:
         B, Hkv, T, D = 1, 2, group_size * 2, 128
@@ -342,9 +410,7 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         seeds = [seed + i for i in range(n_seeds)]
         for s in seeds:
             K, V = data.make_synthetic_kv(
-                B=B, Hkv=Hkv, T=T, D=D, seed=s,
-                outlier_channels=outlier_channels, channel_gain=channel_gain,
-                device=dev, dtype=dtype,
+                B=B, Hkv=Hkv, T=T, D=D, seed=s, device=dev, dtype=dtype
             )
             sources.append((K, V))
         data_source = "synthetic"
@@ -377,109 +443,22 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
         ),
     }
 
-    # ----------------------------------------------------- per-variant loop --
-    variants_out: Dict[str, Any] = {}
-    for vname in _VARIANTS:
-        quant = _build_variant(vname, k_bits, v_bits, group_size, sinkhorn_iters)
-
-        # pool per-token quantities across seeds for stable density stats
-        d_t_K_pool: List[torch.Tensor] = []
-        d_t_V_pool: List[torch.Tensor] = []
-        nref_K_pool: List[torch.Tensor] = []
-        ndq_K_pool: List[torch.Tensor] = []
-        nref_V_pool: List[torch.Tensor] = []
-        ndq_V_pool: List[torch.Tensor] = []
-        EM_K_pool: List[torch.Tensor] = []
-        ET_K_pool: List[torch.Tensor] = []
-        EM_V_pool: List[torch.Tensor] = []
-        ET_V_pool: List[torch.Tensor] = []
-
-        for (K, V) in sources:
-            K_hat, V_hat = quant.quantize_dequantize(K, V)
-            Kf, Khf = K.to(torch.float32), K_hat.to(torch.float32)
-            Vf, Vhf = V.to(torch.float32), V_hat.to(torch.float32)
-
-            nrK = torch.linalg.vector_norm(Kf, dim=-1)
-            ndK = torch.linalg.vector_norm(Khf, dim=-1)
-            nrV = torch.linalg.vector_norm(Vf, dim=-1)
-            ndV = torch.linalg.vector_norm(Vhf, dim=-1)
-            d_t_K_pool.append((ndK ** 2 - nrK ** 2).reshape(-1))
-            d_t_V_pool.append((ndV ** 2 - nrV ** 2).reshape(-1))
-            nref_K_pool.append(nrK.reshape(-1))
-            ndq_K_pool.append(ndK.reshape(-1))
-            nref_V_pool.append(nrV.reshape(-1))
-            ndq_V_pool.append(ndV.reshape(-1))
-
-            EMK, _, ETK = common.mag_dir_decompose(Kf, Khf)
-            EMV, _, ETV = common.mag_dir_decompose(Vf, Vhf)
-            EM_K_pool.append(EMK.reshape(-1)); ET_K_pool.append(ETK.reshape(-1))
-            EM_V_pool.append(EMV.reshape(-1)); ET_V_pool.append(ETV.reshape(-1))
-
-        d_t_K = torch.cat(d_t_K_pool); d_t_V = torch.cat(d_t_V_pool)
-        nref_K = torch.cat(nref_K_pool); ndq_K = torch.cat(ndq_K_pool)
-        nref_V = torch.cat(nref_V_pool); ndq_V = torch.cat(ndq_V_pool)
-        EM_K = torch.cat(EM_K_pool); ET_K = torch.cat(ET_K_pool)
-        EM_V = torch.cat(EM_V_pool); ET_V = torch.cat(ET_V_pool)
-
-        rel_d_t_K = d_t_K / (nref_K ** 2).clamp_min(1e-12)
-        rel_d_t_V = d_t_V / (nref_V ** 2).clamp_min(1e-12)
-
-        em_frac_K = common.em_fraction_at_quantiles(EM_K, ET_K, _QUANTILES)
-        em_frac_V = common.em_fraction_at_quantiles(EM_V, ET_V, _QUANTILES)
-
-        K_stats = {
-            "magnitude_diff_stats": _density_stats(d_t_K),
-            "magnitude_diff_hist": _histogram(d_t_K, hist_bins),
-            "rel_magnitude_diff_stats": _density_stats(rel_d_t_K),
-            "joint_offdiag_mass": _joint_offdiag_mass(nref_K, ndq_K),
-            "joint_density_2d": _joint_density_2d(nref_K, ndq_K, joint_bins),
-            "em_fraction_at_quantiles": {
-                f"{k:.3f}": v for k, v in em_frac_K.items()
-            },
-            "E_M_total": float(EM_K.sum().item()),
-            "E_T_total": float(ET_K.sum().item()),
-            # mean per-token squared error == elementwise MSE * D, kept as the
-            # variant's reconstruction-error scalar for the K tensor.
-            "mse": float((ET_K.mean() / float(K0.shape[-1])).item()),
-        }
-        V_stats = {
-            "magnitude_diff_stats": _density_stats(d_t_V),
-            "magnitude_diff_hist": _histogram(d_t_V, hist_bins),
-            "rel_magnitude_diff_stats": _density_stats(rel_d_t_V),
-            "joint_offdiag_mass": _joint_offdiag_mass(nref_V, ndq_V),
-            "joint_density_2d": _joint_density_2d(nref_V, ndq_V, joint_bins),
-            "em_fraction_at_quantiles": {
-                f"{k:.3f}": v for k, v in em_frac_V.items()
-            },
-            "E_M_total": float(EM_V.sum().item()),
-            "E_T_total": float(ET_V.sum().item()),
-            "mse": float((ET_V.mean() / float(V0.shape[-1])).item()),
-        }
-
-        # K-vs-V top-5% error split (paper: >98% of top-5% errors in K)
-        topk = _topk_in_k_fraction(ET_K, ET_V, frac=0.05)
-
-        # per-variant paper checks
-        em_top5_K = float(em_frac_K[0.05])
-        kq = K_stats["magnitude_diff_stats"]["quantiles"]
-        # central spread (IQR) of the per-token magnitude diff: robust "centered
-        # at 0" diagnostic, immune to the shared heavy upper tail that inflates
-        # std for every variant.
-        k_iqr = float(kq["0.750"]) - float(kq["0.250"])
-        variants_out[vname] = {
-            "K": K_stats,
-            "V": V_stats,
-            "topk_error_split": topk,
-            "diagnostics": {
-                # Per-variant outlier diagnostics. The IQR (central spread of the
-                # per-token magnitude diff) is a robust "centered at 0" signal --
-                # immune to the shared heavy upper tail that inflates std/kurtosis.
-                "K_magnitude_diff_iqr": k_iqr,
-                "K_joint_offdiag_mass": K_stats["joint_offdiag_mass"],
-                "K_em_fraction_top5pct": em_top5_K,
-                "top5pct_count_fraction_in_K": topk["count_fraction_in_K"],
-            },
-        }
+    # ------------------------------------------------------- per-method sweep --
+    # Each registry method gets the same outlier diagnostics, pooled across seeds.
+    # A method whose group/divisibility constraints make this shape infeasible is
+    # recorded as skipped rather than crashing the symmetric sweep.
+    methods_out: Dict[str, Any] = {}
+    for m in methods:
+        try:
+            quant = build(
+                m, k_bits=k_bits, v_bits=v_bits, group_size=group_size,
+                sinkhorn_iters=sinkhorn_iters,
+            )
+            methods_out[m] = _method_outlier_stats(
+                quant, sources, hist_bins, joint_bins
+            )
+        except (ValueError, RuntimeError) as exc:
+            methods_out[m] = {"skipped": f"{type(exc).__name__}: {exc}"}
 
     return {
         "experiment": "exp3_outliers",
@@ -501,8 +480,8 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
             "group_size": group_size,
             "k_bits": k_bits,
             "v_bits": v_bits,
-            "channel_gain": channel_gain if data_source == "synthetic" else None,
-            "outlier_channels": outlier_channels if data_source == "synthetic" else None,
+            "methods": methods,
+            "synthetic_data": "shared make_synthetic_kv defaults (no tuned outlier regime)",
             "sinkhorn_iters": sinkhorn_iters,
             "hist_bins": hist_bins,
             "joint_bins": joint_bins,
@@ -510,8 +489,8 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
             "device": str(dev),
             "dtype": str(dtype),
         },
-        "variants": list(_VARIANTS),
-        "stats": variants_out,
+        "methods": methods,
+        "stats": methods_out,
         "incoherence_pre_post_hadamard": incoherence,
         "incoherence_reduction_factors_K": inc_reduction,
         "notes": notes,

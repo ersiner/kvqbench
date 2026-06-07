@@ -269,7 +269,20 @@ def plot_accumulation_vs_context(plt, out_dir):
         print("  [plots] exp2: no JSON found; skipping accumulation_vs_context.")
         return None
 
-    methods = ["rtn_token", "quarot", "kivi", "kvarn"]
+    # Methods to draw: derived from whichever panel has curves (fp16 floor is the
+    # reference and is skipped inside _plot_accum_panel); no fixed/privileged set.
+    def _methods_of(r):
+        c = _safe(r, "curves", default={})
+        b = "2" if "2" in c else (sorted(c)[0] if c else None)
+        return list(c.get(b, {}).keys()) if b else []
+    methods = []
+    for r in (real, syn):
+        if r:
+            for m in _methods_of(r):
+                if m not in methods:
+                    methods.append(m)
+    methods = [m for m in methods if m != "fp16"] or ["kivi", "kvarn"]
+
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     drew = []
     if real is not None:
@@ -314,11 +327,9 @@ def plot_accumulation_vs_context(plt, out_dir):
 #                                                       excess_kurtosis, quantiles
 #   ['stats'][variant]['K']['magnitude_diff_hist']  -> bin_edges, counts (optional)
 def _variant_order(stats):
-    pref = ["kivi", "hadamard-only", "varn-only", "kvarn-full"]
-    present = [v for v in pref if v in stats]
-    # append any extras we didn't anticipate
-    present += [v for v in stats if v not in present]
-    return present
+    # exp3 emits stats keyed by registry method (in the producer's order); honor
+    # that order directly so the panel is method-neutral (no privileged ordering).
+    return list(stats)
 
 
 def plot_magnitude_diff_density(plt, out_dir):
@@ -477,15 +488,16 @@ def plot_magnitude_diff_density(plt, out_dir):
 # Figure 4: memory + fused dequant latency + Sinkhorn convergence
 # ---------------------------------------------------------------------------
 # exp4 keys read (prefer exp4_real.json):
-#   ['memory'][method]['paper_bits_per_element']            (a)
-#   ['dequant_latency']['per_method_us_fused'][m][ctx]['median_us']   (b)
-#   ['dequant_latency']['kvarn_vs_kivi_gap_pct_fused'][ctx]           (b)
-#   ['dequant_latency']['analytical_extra_traffic_pct'][ctx]          (b note)
-#   ['varn_convergence']['imbalance_trace']                  (c)
+#   ['memory'][method]['method_bits_per_element']           (a)
+#   ['dequant_latency']['per_method_us'][m][ctx]['median_us']         (b, neutral)
+#   ['dequant_latency']['per_method_us_fused'][m][ctx]['median_us']   (b, deep-dive)
+#   ['dequant_latency']['kvarn_vs_kivi_gap_pct_fused'][ctx]           (b, deep-dive)
+#   ['varn_convergence']['imbalance_trace']                  (c, deep-dive)
 def _mem_bpe(cell):
     if not isinstance(cell, dict):
         return None
-    for k in ("paper_bits_per_element", "paper_bpe", "bits_per_element"):
+    for k in ("method_bits_per_element", "paper_bits_per_element",
+              "paper_bpe", "bits_per_element"):
         v = cell.get(k)
         if isinstance(v, (int, float)):
             return float(v)
@@ -519,7 +531,7 @@ def plot_throughput_memory(plt, out_dir):
         ax_mem.set_xticks(x)
         ax_mem.set_xticklabels([_label(m) for m in names],
                                rotation=30, ha="right")
-        ax_mem.set_ylabel("paper bits / element")
+        ax_mem.set_ylabel("nominal bits / element")
         ax_mem.set_title("(a) KV-cache memory (bits/element)")
         ax_mem.grid(True, axis="y", alpha=0.3)
         # annotate fp16 and the ~2.x low-bit cluster
@@ -541,15 +553,20 @@ def plot_throughput_memory(plt, out_dir):
         ax_mem.text(0.5, 0.5, "no memory data", ha="center", va="center")
         ax_mem.axis("off")
 
-    # ---- (b) FUSED dequant latency vs context ----------------------------
+    # ---- (b) dequant latency vs context ----------------------------------
+    # Deep-dive mode: fused KVarN-vs-KIVI timing + overhead gap annotations.
+    # Neutral default: full per-method dequant latency for every method.
     deq = res.get("dequant_latency", {})
     fused = _safe(deq, "per_method_us_fused", default={})
     gap_fused = _safe(deq, "kvarn_vs_kivi_gap_pct_fused", default={})
     analytic = _safe(deq, "analytical_extra_traffic_pct", default={})
+    is_fused = bool(isinstance(fused, dict) and fused)
+    series = fused if is_fused else _safe(deq, "per_method_us", default={})
     drew_lat = 0
-    if isinstance(fused, dict) and fused:
-        for m in ("kivi", "kvarn"):
-            mrow = fused.get(m)
+    if isinstance(series, dict) and series:
+        plot_methods = ("kivi", "kvarn") if is_fused else list(series.keys())
+        for m in plot_methods:
+            mrow = series.get(m)
             if not isinstance(mrow, dict):
                 continue
             pts = []
@@ -573,9 +590,9 @@ def plot_throughput_memory(plt, out_dir):
                         color=_color(m), label=_label(m),
                         zorder=5 if hl else 2)
             drew_lat += 1
-        # annotate per-context fused gap %
-        if isinstance(gap_fused, dict) and isinstance(fused.get("kvarn"), dict):
-            for ck, cell in sorted(fused["kvarn"].items(),
+        # annotate per-context fused gap % (deep-dive only)
+        if is_fused and isinstance(gap_fused, dict) and isinstance(series.get("kvarn"), dict):
+            for ck, cell in sorted(series["kvarn"].items(),
                                    key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
                 med = _safe(cell, "median_us")
                 gp = gap_fused.get(ck)
@@ -589,28 +606,29 @@ def plot_throughput_memory(plt, out_dir):
                                     ha="center", fontsize=8, color="#444444")
     if drew_lat:
         ax_lat.set_xlabel("context length")
-        ax_lat.set_ylabel("fused dequant latency (us/call, median)")
-        ax_lat.set_title("(b) fused dequant: <=1.4% at realistic contexts")
+        ax_lat.set_ylabel(("fused " if is_fused else "") + "dequant latency (us/call, median)")
+        ax_lat.set_title("(b) fused dequant: KVarN vs KIVI [deep-dive]" if is_fused
+                         else "(b) dequant latency per method")
         ax_lat.legend(fontsize=9, loc="upper left")
         ax_lat.grid(True, alpha=0.3)
-        # note about eager/analytical bounds living in the JSON
-        a_pct = None
-        if isinstance(analytic, dict) and analytic:
-            try:
-                a_pct = float(next(iter(analytic.values())))
-            except (StopIteration, ValueError, TypeError):
-                a_pct = None
-        note = ("KVarN == KIVI when fused.\n"
-                "Eager/unfused gap & the analytical\n"
-                "1/128 ~ %.2f%% bound are in the JSON." %
-                (a_pct if a_pct is not None else 0.78))
-        ax_lat.annotate(note, xy=(0.5, 0.02), xycoords="axes fraction",
-                        fontsize=8, ha="center", va="bottom",
-                        bbox=dict(boxstyle="round", fc="#eef7ee",
-                                  ec="#2ca02c", alpha=0.9))
+        if is_fused:
+            a_pct = None
+            if isinstance(analytic, dict) and analytic:
+                try:
+                    a_pct = float(next(iter(analytic.values())))
+                except (StopIteration, ValueError, TypeError):
+                    a_pct = None
+            note = ("KVarN ~= KIVI when fused.\n"
+                    "Eager/unfused gap & the analytical\n"
+                    "1/128 ~ %.2f%% bound are in the JSON." %
+                    (a_pct if a_pct is not None else 0.78))
+            ax_lat.annotate(note, xy=(0.5, 0.02), xycoords="axes fraction",
+                            fontsize=8, ha="center", va="bottom",
+                            bbox=dict(boxstyle="round", fc="#eef7ee",
+                                      ec="#2ca02c", alpha=0.9))
         drew_any = True
     else:
-        ax_lat.text(0.5, 0.5, "no fused dequant timing", ha="center", va="center")
+        ax_lat.text(0.5, 0.5, "no dequant timing", ha="center", va="center")
         ax_lat.axis("off")
 
     # ---- (c) Sinkhorn (VarN) convergence ---------------------------------
@@ -646,7 +664,7 @@ def plot_throughput_memory(plt, out_dir):
         plt.close(fig)
         print("  [plots] exp4: nothing plottable; skipping throughput_memory.")
         return None
-    fig.suptitle("Memory, fused dequant cost, and Sinkhorn convergence",
+    fig.suptitle("KV-cache memory and dequant cost (Sinkhorn convergence: deep-dive)",
                  fontsize=13, y=1.02)
     path = os.path.join(out_dir, "throughput_memory.png")
     fig.tight_layout()

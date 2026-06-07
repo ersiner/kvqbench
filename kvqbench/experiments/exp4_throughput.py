@@ -395,8 +395,13 @@ def _dequant_latency(
     warmup: int,
     iters: int,
     extra_methods: Sequence[str] = (),
+    deepdive: bool = False,
 ) -> Dict[str, Any]:
     """Fig.11 dequant timing: heads x D x G, KIVI single-scale vs KVarN dual-scale.
+
+    Always returns ``per_method_us`` (full dequant latency for every Fig.11
+    method -- method-agnostic). The KVarN-vs-KIVI fused/analytical overhead gap is
+    KVarN-specific and is computed ONLY when ``deepdive`` is set.
 
     State is built once (outside the timed loop); only ``dequantize`` is timed,
     in microseconds per call. KVarN-vs-KIVI overhead is reported three ways at
@@ -430,9 +435,13 @@ def _dequant_latency(
     # Build the compiled targets once and reuse across contexts (recompiles
     # transparently per new input shape). ``fused_compile_ok`` stays True only if
     # BOTH targets compiled and ran successfully across every timed context.
-    kivi_fused_fn, kivi_compile_ok = _maybe_compile(_fused_dequant_kivi)
-    kvarn_fused_fn, kvarn_compile_ok = _maybe_compile(_fused_dequant_kvarn)
-    fused_compile_ok = bool(kivi_compile_ok and kvarn_compile_ok)
+    # Fused KVarN-vs-KIVI targets are only built/timed in deep-dive mode.
+    kivi_fused_fn = kvarn_fused_fn = None
+    fused_compile_ok = False
+    if deepdive:
+        kivi_fused_fn, kivi_compile_ok = _maybe_compile(_fused_dequant_kivi)
+        kvarn_fused_fn, kvarn_compile_ok = _maybe_compile(_fused_dequant_kvarn)
+        fused_compile_ok = bool(kivi_compile_ok and kvarn_compile_ok)
     fused_note = (
         "Fused dequant timed via torch.compile on tensor-only targets: "
         "KIVI = codes*scale+zero, KVarN = (codes*s_row+zp)*s_col (rotated frame, "
@@ -476,68 +485,68 @@ def _dequant_latency(
             per_method[name][str(Tg)] = _summ_to_us(summ_full)
             full_med[name] = per_method[name][str(Tg)]["median_us"]
 
-            # Keep KIVI/KVarN states alive for the fused timing + analytical bound.
-            if name in ("kivi", "kvarn"):
+            # Keep KIVI/KVarN states alive for the deep-dive fused timing.
+            if deepdive and name in ("kivi", "kvarn"):
                 kept_states[name] = state
             else:
                 del state
                 if device.type == "cuda":
                     torch.cuda.empty_cache()
 
-        # --- FUSED (torch.compile) timing for KIVI & KVarN at this context ---
-        kivi_state = kept_states.get("kivi", {})
-        kvarn_state = kept_states.get("kvarn", {})
-        kivi_t = _kivi_fused_tensors(kivi_state)
-        kvarn_t = _kvarn_fused_tensors(kvarn_state)
-        if kivi_t is not None:
-            def _kivi_call(_fn=kivi_fused_fn, _t=kivi_t):
-                return _fn(_t[0], _t[1], _t[2])
-            try:
-                for _ in range(max(3, warmup)):  # warm up compile/autotune (untimed)
-                    _kivi_call()
-                if device.type == "cuda":
-                    torch.cuda.synchronize()
-                summ_fk = _summarize_ms(_time_fn(_kivi_call, device, warmup, iters))
-                per_method_fused["kivi"][str(Tg)] = _summ_to_us(summ_fk)
-                fused_med["kivi"] = per_method_fused["kivi"][str(Tg)]["median_us"]
-            except Exception:  # pragma: no cover - compile/run failure
-                fused_compile_ok = False
-        if kvarn_t is not None:
-            def _kvarn_call(_fn=kvarn_fused_fn, _t=kvarn_t):
-                return _fn(_t[0], _t[1], _t[2], _t[3])
-            try:
-                for _ in range(max(3, warmup)):  # warm up compile/autotune (untimed)
-                    _kvarn_call()
-                if device.type == "cuda":
-                    torch.cuda.synchronize()
-                summ_fv = _summarize_ms(_time_fn(_kvarn_call, device, warmup, iters))
-                per_method_fused["kvarn"][str(Tg)] = _summ_to_us(summ_fv)
-                fused_med["kvarn"] = per_method_fused["kvarn"][str(Tg)]["median_us"]
-            except Exception:  # pragma: no cover - compile/run failure
-                fused_compile_ok = False
+        # --- KVarN-vs-KIVI fused gap + analytical bound (DEEP-DIVE ONLY) ---
+        if deepdive:
+            kivi_state = kept_states.get("kivi", {})
+            kvarn_state = kept_states.get("kvarn", {})
+            kivi_t = _kivi_fused_tensors(kivi_state)
+            kvarn_t = _kvarn_fused_tensors(kvarn_state)
+            if kivi_t is not None:
+                def _kivi_call(_fn=kivi_fused_fn, _t=kivi_t):
+                    return _fn(_t[0], _t[1], _t[2])
+                try:
+                    for _ in range(max(3, warmup)):  # warm up compile/autotune (untimed)
+                        _kivi_call()
+                    if device.type == "cuda":
+                        torch.cuda.synchronize()
+                    summ_fk = _summarize_ms(_time_fn(_kivi_call, device, warmup, iters))
+                    per_method_fused["kivi"][str(Tg)] = _summ_to_us(summ_fk)
+                    fused_med["kivi"] = per_method_fused["kivi"][str(Tg)]["median_us"]
+                except Exception:  # pragma: no cover - compile/run failure
+                    fused_compile_ok = False
+            if kvarn_t is not None:
+                def _kvarn_call(_fn=kvarn_fused_fn, _t=kvarn_t):
+                    return _fn(_t[0], _t[1], _t[2], _t[3])
+                try:
+                    for _ in range(max(3, warmup)):  # warm up compile/autotune (untimed)
+                        _kvarn_call()
+                    if device.type == "cuda":
+                        torch.cuda.synchronize()
+                    summ_fv = _summarize_ms(_time_fn(_kvarn_call, device, warmup, iters))
+                    per_method_fused["kvarn"][str(Tg)] = _summ_to_us(summ_fv)
+                    fused_med["kvarn"] = per_method_fused["kvarn"][str(Tg)]["median_us"]
+                except Exception:  # pragma: no cover - compile/run failure
+                    fused_compile_ok = False
 
-        # --- analytical extra-traffic bound at this context ---
-        analytical_pct[str(Tg)] = _analytical_extra_traffic_pct(kivi_state, kvarn_state)
+            analytical_pct[str(Tg)] = _analytical_extra_traffic_pct(kivi_state, kvarn_state)
 
-        for _st in kept_states.values():
-            del _st
-        kept_states.clear()
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
+            for _st in kept_states.values():
+                del _st
+            kept_states.clear()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
 
-        kivi_full = full_med.get("kivi")
-        kvarn_full = full_med.get("kvarn")
-        if kivi_full and kivi_full > 0 and kvarn_full is not None:
-            gap_pct_full[str(Tg)] = 100.0 * (kvarn_full - kivi_full) / kivi_full
-        else:
-            gap_pct_full[str(Tg)] = float("nan")
+            kivi_full = full_med.get("kivi")
+            kvarn_full = full_med.get("kvarn")
+            if kivi_full and kivi_full > 0 and kvarn_full is not None:
+                gap_pct_full[str(Tg)] = 100.0 * (kvarn_full - kivi_full) / kivi_full
+            else:
+                gap_pct_full[str(Tg)] = float("nan")
 
-        kivi_f = fused_med.get("kivi")
-        kvarn_f = fused_med.get("kvarn")
-        if kivi_f and kivi_f > 0 and kvarn_f is not None:
-            gap_pct_fused[str(Tg)] = 100.0 * (kvarn_f - kivi_f) / kivi_f
-        else:
-            gap_pct_fused[str(Tg)] = float("nan")
+            kivi_f = fused_med.get("kivi")
+            kvarn_f = fused_med.get("kvarn")
+            if kivi_f and kivi_f > 0 and kvarn_f is not None:
+                gap_pct_fused[str(Tg)] = 100.0 * (kvarn_f - kivi_f) / kivi_f
+            else:
+                gap_pct_fused[str(Tg)] = float("nan")
 
         del K, V
         if device.type == "cuda":
@@ -547,23 +556,27 @@ def _dequant_latency(
         finite = [g for g in d.values() if g == g]  # drop nan
         return max(finite) if finite else float("nan")
 
-    max_gap_full = _max_finite(gap_pct_full)
-    max_gap_fused = _max_finite(gap_pct_fused)
-    max_analytical = _max_finite(analytical_pct)
-    return {
+    # Method-agnostic result (always): full dequant latency for every method.
+    result: Dict[str, Any] = {
         "config": {"heads": heads, "head_dim": D, "group_size": group_size},
-        "per_method_us": per_method,                       # FULL dequant timing
+        "per_method_us": per_method,
+    }
+    if not deepdive:
+        return result
+
+    # Deep-dive extras: the KVarN dual-scale-vs-KIVI fused/analytical overhead gap.
+    result.update({
         "per_method_us_fused": per_method_fused,           # torch.compile fused dequant
         "kvarn_vs_kivi_gap_pct_full": gap_pct_full,
         "kvarn_vs_kivi_gap_pct_fused": gap_pct_fused,
-        "max_gap_pct_full": max_gap_full,
-        "max_gap_pct_fused": max_gap_fused,                # FUSED-kernel gap (paper's true config)
+        "max_gap_pct_full": _max_finite(gap_pct_full),
+        "max_gap_pct_fused": _max_finite(gap_pct_fused),   # FUSED-kernel gap (paper's true config)
         "fused_compile_ok": bool(fused_compile_ok),
         "fused_note": fused_note,
         # Analytical extra-traffic bound: the principled ~<1.4% number, from
         # actual stored tensor sizes (independent of timing noise).
         "analytical_extra_traffic_pct": analytical_pct,
-        "max_analytical_extra_traffic_pct": max_analytical,
+        "max_analytical_extra_traffic_pct": _max_finite(analytical_pct),
         "analytical_note": (
             "analytical_extra_traffic_pct = 100 * (extra per-group scale bytes "
             "KVarN's dequant reads, ~numel/group_size * dtype_bytes) / (bytes "
@@ -572,11 +585,8 @@ def _dequant_latency(
             "the fused kernel adds one FMA + this tiny ~1/group_size traffic, "
             "so the overhead is bounded well under 1.4%."
         ),
-        # Headline gap == the FUSED-kernel number (the paper's true Fig.11
-        # config). The full gap (incl. inverse Hadamard, folded into the query
-        # in deployment) is NOT what the paper's 1.4% measures; see
-        # max_gap_pct_full.
-        "max_gap_pct": max_gap_fused,
+        # Headline gap == the FUSED-kernel number (the paper's true Fig.11 config).
+        "max_gap_pct": _max_finite(gap_pct_fused),
         "gap_note": (
             "max_gap_pct == max_gap_pct_fused (KVarN dual-scale fused dequant vs "
             "KIVI single-scale, both via torch.compile), the FUSED-kernel "
@@ -585,11 +595,12 @@ def _dequant_latency(
             "the query side and is NOT what the paper's <=1.4% measures. "
             "max_analytical_extra_traffic_pct is the timing-independent bound."
         ),
-    }
+    })
+    return result
 
 
 # ===========================================================================
-# Sub-protocol (3): memory — bits/element (actual + paper) and peak GPU mem
+# Sub-protocol (3): memory — bits/element (nominal + effective) and peak GPU mem
 # ===========================================================================
 
 
@@ -603,12 +614,12 @@ def _memory(
     dtype: torch.dtype,
     context: int,
 ) -> Dict[str, Any]:
-    """Per-method memory table: paper bits/elem, effective bits/elem, peak GPU mem.
+    """Per-method memory table: nominal bits/elem, effective bits/elem, peak GPU mem.
 
     Quantizes a single [1,Hkv,T,D] tensor at ``context`` and measures:
-      * paper accounting via ``bits_per_element`` (the reported budget);
+      * nominal accounting via ``bits_per_element`` (each method's own budget);
       * effective bits/elem from actual stored tensor bytes (state_bytes);
-      * compression vs fp16 (16 / paper bits/elem);
+      * compression vs fp16 (16 / nominal bits/elem);
       * peak ``torch.cuda.max_memory_allocated`` over quantize (cache + scratch).
     """
     Tg = _round_to_group(context, group_size)
@@ -635,15 +646,15 @@ def _memory(
 
         total_bytes = state_tensor_bytes(state)
 
-        paper_bpe = float(q.bits_per_element(K, V))
+        method_bpe = float(q.bits_per_element(K, V))
         eff_total = 8.0 * total_bytes / float(2 * n_per_tensor)
 
         rows[name] = {
             "context": int(Tg),
-            "paper_bits_per_element": paper_bpe,
+            "method_bits_per_element": method_bpe,
             "effective_bits_per_element": eff_total,
             "state_bytes_total": int(total_bytes),
-            "compression_vs_fp16_paper": 16.0 / paper_bpe if paper_bpe > 0 else float("inf"),
+            "compression_vs_fp16": 16.0 / method_bpe if method_bpe > 0 else float("inf"),
             "peak_gpu_bytes": peak_bytes,
         }
         del state, K, V
@@ -770,6 +781,10 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
     smoke = bool(_get(args, "smoke", False))
     seed = int(_get(args, "seed", 0))
     use_real = bool(_get(args, "real", False))
+    # KVarN-specific sub-protocols (the dual-scale-vs-KIVI fused dequant gap and
+    # the Sinkhorn convergence sweep) are opt-in: the neutral default reports only
+    # method-agnostic quantize/dequant latency + memory. See run_all --kvarn-deepdive.
+    deepdive = bool(_get(args, "kvarn_deepdive", False))
 
     _seed_everything(seed)
 
@@ -834,10 +849,12 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
         crash_log_path=crash_log_path,
     )
 
-    # --- (2) dequant latency (Fig.11 config) ---
+    # --- (2) dequant latency (full per-method path; KVarN-vs-KIVI fused gap is
+    #         computed only in deep-dive mode) ---
     dequant_tbl = _dequant_latency(
         contexts, fig11_heads, D, group_size, seed, dev, dtype, warmup, iters,
         extra_methods=[m for m in methods if m not in ("fp16",)],
+        deepdive=deepdive,
     )
 
     # --- (3) memory ---
@@ -845,13 +862,16 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
         methods, Hkv, D, group_size, seed, dev, dtype, mem_context
     )
 
-    # --- (4) VarN convergence ---
-    varn_tbl = _varn_convergence(
-        sinkhorn_iters, Hkv, varn_context, D, group_size, seed, dev, dtype, warmup, iters
+    # --- (4) VarN convergence (KVarN-specific; deep-dive only) ---
+    varn_tbl = (
+        _varn_convergence(
+            sinkhorn_iters, Hkv, varn_context, D, group_size, seed, dev, dtype, warmup, iters
+        )
+        if deepdive else None
     )
 
     # data-quality: fp16 must account to 16 bits/element (method-agnostic sanity).
-    fp16_bpe = memory_tbl.get("fp16", {}).get("paper_bits_per_element")
+    fp16_bpe = memory_tbl.get("fp16", {}).get("method_bits_per_element")
     data_quality = {
         "fp16_bits_per_element_is_16": bool(
             fp16_bpe is not None and abs(fp16_bpe - 16.0) <= 1e-6
@@ -878,6 +898,7 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
             "mem_context": int(mem_context),
             "varn_context": int(varn_context),
             "timing_backend": "cuda_events" if dev.type == "cuda" else "perf_counter",
+            "kvarn_deepdive": deepdive,
             "real_note": real_note,
         },
         "quantize_latency": quantize_tbl,
