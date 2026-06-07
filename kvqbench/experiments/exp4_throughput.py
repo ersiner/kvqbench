@@ -795,7 +795,8 @@ def run(args: Any = None, device: Any = None) -> Dict[str, Any]:
     dtype = torch.float16
 
     default_methods = ["fp16", "kivi", "quarot", "kvquant", "kvarn",
-                       "rtn_token", "rtn_channel", "rtn_tensor"]
+                       "rtn_token", "rtn_channel", "rtn_tensor",
+                       "polarquant", "turboquant", "kitty"]
     methods = list(_get(args, "methods", default_methods))
     # Explicit method requests (e.g. via --methods) must name real registry
     # methods: validate BEFORE the in-REGISTRY filter so a typo fails loudly

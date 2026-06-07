@@ -78,7 +78,8 @@ from ._runtime import (
 
 # Methods exercised in this experiment. fp16 is the (=0) lossless reference the
 # signed gap is measured against; kvquant is optional.
-_DEFAULT_METHODS = ["fp16", "rtn_token", "kivi", "quarot", "kvarn"]
+_DEFAULT_METHODS = ["fp16", "rtn_token", "kivi", "quarot", "kvarn",
+                    "polarquant", "turboquant", "kitty"]
 _DEFAULT_BITS = [2, 3, 4]
 
 

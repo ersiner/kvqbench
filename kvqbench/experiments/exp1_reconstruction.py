@@ -71,6 +71,9 @@ METHOD_ROWS: Tuple[Tuple[str, str, Dict[str, Any]], ...] = (
     ("quarot", "quarot", {}),
     ("kvquant", "kvquant", {}),
     ("kvarn", "kvarn", {}),
+    ("polarquant", "polarquant", {}),
+    ("turboquant", "turboquant", {}),
+    ("kitty", "kitty", {}),
 )
 
 

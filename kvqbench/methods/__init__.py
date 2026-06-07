@@ -17,6 +17,9 @@ from .kivi import KIVI
 from .quarot import QuaRot
 from .kvquant import KVQuant
 from .kvarn import KVarN
+from .polarquant import PolarQuant
+from .turboquant import TurboQuant
+from .kitty import Kitty
 
 REGISTRY: Dict[str, Type[Quantizer]] = {
     FP16Ref.name: FP16Ref,           # 'fp16'
@@ -27,6 +30,9 @@ REGISTRY: Dict[str, Type[Quantizer]] = {
     QuaRot.name: QuaRot,             # 'quarot'
     KVQuant.name: KVQuant,           # 'kvquant'
     KVarN.name: KVarN,               # 'kvarn'
+    PolarQuant.name: PolarQuant,     # 'polarquant'
+    TurboQuant.name: TurboQuant,     # 'turboquant'
+    Kitty.name: Kitty,               # 'kitty'
 }
 
 
@@ -92,4 +98,7 @@ __all__ = [
     "QuaRot",
     "KVQuant",
     "KVarN",
+    "PolarQuant",
+    "TurboQuant",
+    "Kitty",
 ]

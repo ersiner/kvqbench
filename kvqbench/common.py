@@ -27,7 +27,7 @@ Accounting
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import torch
 
@@ -222,6 +222,79 @@ def rtn_dequant(
 ) -> torch.Tensor:
     """Inverse of :func:`rtn_quant_asym`: ``scale * (code - zero)``."""
     return scale * (code.to(scale.dtype) - zero)
+
+
+def rtn_quant_unsigned(
+    x: torch.Tensor, bits: int, dim: Optional[Union[int, Sequence[int]]] = None
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Unsigned (zero-point-free) RTN for NON-NEGATIVE ``x`` (a radius/magnitude).
+
+    ``scale = amax(x) / (2^bits - 1)`` over ``dim``; ``code = clip(round(x/scale),
+    0, qmax)``. Dequant is ``code * scale`` (no zero-point, since ``x >= 0``). Used
+    by PolarQuant's per-channel radius quantization.
+
+    Returns (code float in [0, qmax], scale) broadcastable to ``x``.
+    """
+    qmax = (1 << bits) - 1
+    xf = x.to(torch.float32)
+    xmax = xf.amax() if dim is None else xf.amax(dim=dim, keepdim=True)
+    scale = (xmax / qmax).clamp_min(1e-8)
+    code = torch.clamp(torch.round(xf / scale), 0, qmax)
+    return code, scale
+
+
+# ===========================================================================
+# Lloyd-Max optimal scalar quantizer for a standard normal (TurboQuant)
+# ===========================================================================
+# Cache: bits -> centroids[2^bits] (fp32, cpu). Computed once, deterministically.
+_LLOYD_CACHE: Dict[int, torch.Tensor] = {}
+
+
+def lloyd_max_codebook(bits: int) -> torch.Tensor:
+    """Lloyd-Max centroids for ``N(0,1)`` at ``2^bits`` levels (cached, deterministic).
+
+    After a rotation makes coordinates ~Gaussian, an MSE-optimal scalar quantizer
+    for the normal beats uniform RTN -- this is TurboQuant's per-coordinate
+    quantizer. Centroids are found by weighted Lloyd iteration on a fixed dense
+    grid weighted by the Gaussian pdf (NO randomness -> identical across runs and
+    devices). Returns a sorted fp32 tensor of length ``2^bits`` on CPU.
+    """
+    if bits in _LLOYD_CACHE:
+        return _LLOYD_CACHE[bits]
+    levels = 1 << bits
+    grid = torch.linspace(-6.0, 6.0, 8192, dtype=torch.float64)
+    w = torch.exp(-0.5 * grid * grid)                      # unnormalized N(0,1) pdf
+    cdf = torch.cumsum(w, dim=0)
+    cdf = cdf / cdf[-1]
+    qs = (torch.arange(levels, dtype=torch.float64) + 0.5) / levels
+    idx = torch.searchsorted(cdf, qs.clamp(0.0, 1.0)).clamp(0, grid.numel() - 1)
+    centroids = grid[idx].clone()
+    for _ in range(100):
+        bounds = 0.5 * (centroids[1:] + centroids[:-1])    # [levels-1]
+        assign = torch.bucketize(grid, bounds)             # [G] in [0, levels-1]
+        sums = torch.zeros(levels, dtype=torch.float64).scatter_add_(0, assign, grid * w)
+        cnts = torch.zeros(levels, dtype=torch.float64).scatter_add_(0, assign, w)
+        new = torch.where(cnts > 0, sums / cnts.clamp_min(1e-12), centroids)
+        if torch.allclose(new, centroids, atol=1e-8):
+            centroids = new
+            break
+        centroids = new
+    out = torch.sort(centroids)[0].to(torch.float32)
+    _LLOYD_CACHE[bits] = out
+    return out
+
+
+def lloyd_max_quantize(x: torch.Tensor, bits: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Quantize ``x`` (assumed ~unit-scale Gaussian) to the nearest Lloyd-Max level.
+
+    Returns (code index float in [0, 2^bits-1], centroids on ``x.device``). Dequant
+    is ``centroids[code]``. The caller normalizes ``x`` to ~unit scale first and
+    stores that scale.
+    """
+    centroids = lloyd_max_codebook(bits).to(x.device)
+    bounds = 0.5 * (centroids[1:] + centroids[:-1])
+    code = torch.bucketize(x.to(torch.float32), bounds)
+    return code.to(torch.float32), centroids
 
 
 # ===========================================================================
