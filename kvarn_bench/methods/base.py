@@ -142,6 +142,64 @@ class Quantizer(abc.ABC):
     ) -> torch.Tensor:
         return join_regions(sink_slice, body_slice, residual_slice)
 
+    # -- shared quant/dequant boilerplate ----------------------------------
+    def _make_state_header(
+        self,
+        sink_slice: torch.Tensor,
+        residual_slice: torch.Tensor,
+        n_body: int,
+        dtype: torch.dtype,
+        bits: int,
+        **extra: Any,
+    ) -> Dict[str, Any]:
+        """Build the COMMON quantizer state-dict header, merging ``extra`` keys.
+
+        Every method's ``_quant_*`` state carries the same five universal keys --
+        the fp16 ``sink``/``residual`` slices kept verbatim, the body length
+        ``n_body``, the original ``dtype`` and the ``bits`` width -- plus its own
+        method-specific keys passed via ``**extra``. The sink/residual slices and
+        ``n_body`` come straight from the caller's existing :meth:`_split` result,
+        so no second split runs.
+
+        The returned dict is exactly::
+
+            {"sink": sink_slice, "residual": residual_slice,
+             "n_body": n_body, "dtype": dtype, "bits": bits, **extra}
+
+        Method bodies then mutate it (adding ``packed`` etc.) just as they do now.
+        """
+        st: Dict[str, Any] = {
+            "sink": sink_slice,
+            "residual": residual_slice,
+            "n_body": n_body,
+            "dtype": dtype,
+            "bits": bits,
+        }
+        st.update(extra)
+        return st
+
+    def _dequant_prologue(self, st: Dict[str, Any]):
+        """Handle the two universal ``_dequant_*`` early-return cases.
+
+        Reproduces, byte-for-byte, the guard every quantizer opens with:
+
+          * passthrough (fp16 identity body): ``"passthrough" in st`` ->
+            ``_join(sink, st["passthrough"], residual)``;
+          * empty cache (no quantized body): ``st["packed"] is None`` ->
+            ``_join(sink, sink[..., :0, :], residual)`` (a zero-length T slice).
+
+        Returns the joined tensor for those cases, or ``None`` to signal the
+        caller to continue with its method-specific dequant body. The rotation
+        kwarg of the KVarN dequant paths is irrelevant here (both branches are
+        rotation-independent), so it factors out cleanly.
+        """
+        if "passthrough" in st:
+            return self._join(st["sink"], st["passthrough"], st["residual"])
+        if st["packed"] is None:
+            empty = st["sink"][..., :0, :]
+            return self._join(st["sink"], empty, st["residual"])
+        return None
+
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return (
             f"{self.__class__.__name__}(name={self.name!r}, k_bits={self.k_bits}, "

@@ -513,3 +513,32 @@ def aux_bits(
     which on top of 2-bit codes lands near the reported ~2.3 bits/element budget.
     """
     return n_aux_params * aux_bits_each / float(group_size)
+
+
+def rtn_aux_bits(group_size: int, n_scales: int = 1) -> float:
+    """RTN aux bits/element: ``n_scales`` FP8 scales + one FP16 zero per group.
+
+    Centralizes the per-group RTN auxiliary overhead shared by every uniform-RTN
+    method. Each group of ``group_size`` quantized elements carries ``n_scales``
+    FP8 scale values plus a single FP16 zero-point::
+
+        rtn_aux_bits(g, n) == n * aux_bits(1, g, 8.0) + aux_bits(1, g, 16.0)
+
+    The 1-scale form (rtn/quarot/kvquant/kivi) is ``n_scales=1``; KVarN folds two
+    scales (RTN scale + sinkhorn scale) so it uses ``n_scales=2``. At ``g=128``
+    the 1-scale aux is ``0.0625 + 0.125 = 0.1875`` and the 2-scale aux is
+    ``2*0.0625 + 0.125 = 0.25``, matching the per-method inline accounting exactly.
+    """
+    return n_scales * aux_bits(1, group_size, 8.0) + aux_bits(1, group_size, 16.0)
+
+
+def group_for_reduce_dim(reduce_dim: int, D: int, T: int) -> int:
+    """Effective per-scale group size for a reduction axis on a ``[..., T, D]`` tile.
+
+    A per-token reduction (``reduce_dim == -1``, reduce over head_dim) means one
+    scale/zero pair covers ``D`` elements; any other axis (per-channel,
+    ``reduce_dim == -2``, reduce over seq_len) means one pair covers ``T``
+    elements. Mirrors the inline ``D if reduce_dim == -1 else T`` used by the
+    rotation/outlier RTN methods.
+    """
+    return D if reduce_dim == -1 else T

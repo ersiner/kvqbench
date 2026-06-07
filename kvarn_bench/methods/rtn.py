@@ -25,13 +25,9 @@ class _RTNBase(Quantizer):
 
     def _quant_one(self, X: torch.Tensor, bits: int) -> Dict[str, Any]:
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(X)
-        out: Dict[str, Any] = {
-            "sink": sink_s,
-            "residual": res_s,
-            "n_body": n_body,
-            "dtype": X.dtype,
-            "bits": bits,
-        }
+        out: Dict[str, Any] = self._make_state_header(
+            sink_s, res_s, n_body, X.dtype, bits
+        )
         if is_passthrough_bits(bits):
             out["passthrough"] = body
             out["packed"] = None
@@ -51,12 +47,11 @@ class _RTNBase(Quantizer):
         return out
 
     def _dequant_one(self, st: Dict[str, Any]) -> torch.Tensor:
+        done = self._dequant_prologue(st)
+        if done is not None:
+            return done
         sink_s = st["sink"]
         res_s = st["residual"]
-        if "passthrough" in st:
-            return self._join(sink_s, st["passthrough"], res_s)
-        if st["packed"] is None:
-            return self._join(sink_s, st["sink"][..., :0, :], res_s)
         bits = st["bits"]
         code = common.unpack_lowbit(st["packed"], bits, st["numel_last"]).to(torch.float32)
         body_hat = common.rtn_dequant(
@@ -84,7 +79,7 @@ class _RTNBase(Quantizer):
                 group = D           # per-token: one pair per D elements
             else:  # -2 per-channel
                 group = T           # per-channel: one pair per T elements
-            aux = common.aux_bits(1, group, 8.0) + common.aux_bits(1, group, 16.0)
+            aux = common.rtn_aux_bits(group, 1)
             return bits + aux
 
         return 0.5 * (_bpe(K, self.k_bits) + _bpe(V, self.v_bits))

@@ -38,12 +38,9 @@ class QuaRot(Quantizer):
 
     def _quant_one(self, X: torch.Tensor, bits: int, reduce_dim: int) -> Dict[str, Any]:
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(X)
-        st: Dict[str, Any] = {
-            "sink": sink_s, "residual": res_s,
-            "n_body": n_body,
-            "dtype": X.dtype, "bits": bits,
-            "reduce_dim": reduce_dim,
-        }
+        st: Dict[str, Any] = self._make_state_header(
+            sink_s, res_s, n_body, X.dtype, bits, reduce_dim=reduce_dim
+        )
         if is_passthrough_bits(bits):
             st["passthrough"] = body
             st["packed"] = None
@@ -62,11 +59,9 @@ class QuaRot(Quantizer):
         return st
 
     def _dequant_one(self, st: Dict[str, Any]) -> torch.Tensor:
-        if "passthrough" in st:
-            return self._join(st["sink"], st["passthrough"], st["residual"])
-        if st["packed"] is None:
-            empty = st["sink"][..., :0, :]
-            return self._join(st["sink"], empty, st["residual"])
+        done = self._dequant_prologue(st)
+        if done is not None:
+            return done
         bits = st["bits"]
         code = common.unpack_lowbit(st["packed"], bits, st["numel_last"]).to(torch.float32)
         Xr_hat = common.rtn_dequant(
@@ -90,8 +85,8 @@ class QuaRot(Quantizer):
     def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:
         def _bpe(X: torch.Tensor, bits: int, reduce_dim: int) -> float:
             D, T = X.shape[-1], X.shape[-2]
-            group = D if reduce_dim == -1 else T
-            aux = common.aux_bits(1, group, 8.0) + common.aux_bits(1, group, 16.0)
+            group = common.group_for_reduce_dim(reduce_dim, D, T)
+            aux = common.rtn_aux_bits(group, 1)
             return bits + aux
 
         return 0.5 * (_bpe(K, self.k_bits, -2) + _bpe(V, self.v_bits, -1))

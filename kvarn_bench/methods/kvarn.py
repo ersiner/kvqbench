@@ -104,11 +104,9 @@ class KVarN(Quantizer):
     # ------------------------------------------------------------------ K --
     def _quant_K(self, K: torch.Tensor) -> Dict[str, Any]:
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(K)
-        st: Dict[str, Any] = {
-            "sink": sink_s, "residual": res_s,
-            "n_body": n_body,
-            "dtype": K.dtype, "bits": self.k_bits,
-        }
+        st: Dict[str, Any] = self._make_state_header(
+            sink_s, res_s, n_body, K.dtype, self.k_bits
+        )
         if is_passthrough_bits(self.k_bits):
             st["passthrough"] = body
             st["packed"] = None
@@ -142,11 +140,9 @@ class KVarN(Quantizer):
         return st
 
     def _dequant_K(self, st: Dict[str, Any], apply_inverse_rotation: bool = True) -> torch.Tensor:
-        if "passthrough" in st:
-            return self._join(st["sink"], st["passthrough"], st["residual"])
-        if st["packed"] is None:
-            empty = st["sink"][..., :0, :]
-            return self._join(st["sink"], empty, st["residual"])
+        done = self._dequant_prologue(st)
+        if done is not None:
+            return done
         bits = st["bits"]
         B, H, T, D, G, nG = st["B"], st["Hh"], st["T"], st["D"], st["G"], st["nG"]
         q = common.unpack_lowbit(st["packed"], bits, G).to(torch.float32)   # [N,D,G]
@@ -171,11 +167,9 @@ class KVarN(Quantizer):
     # ------------------------------------------------------------------ V --
     def _quant_V(self, V: torch.Tensor) -> Dict[str, Any]:
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(V)
-        st: Dict[str, Any] = {
-            "sink": sink_s, "residual": res_s,
-            "n_body": n_body,
-            "dtype": V.dtype, "bits": self.v_bits,
-        }
+        st: Dict[str, Any] = self._make_state_header(
+            sink_s, res_s, n_body, V.dtype, self.v_bits
+        )
         if is_passthrough_bits(self.v_bits):
             st["passthrough"] = body
             st["packed"] = None
@@ -207,11 +201,9 @@ class KVarN(Quantizer):
         return st
 
     def _dequant_V(self, st: Dict[str, Any], apply_inverse_rotation: bool = True) -> torch.Tensor:
-        if "passthrough" in st:
-            return self._join(st["sink"], st["passthrough"], st["residual"])
-        if st["packed"] is None:
-            empty = st["sink"][..., :0, :]
-            return self._join(st["sink"], empty, st["residual"])
+        done = self._dequant_prologue(st)
+        if done is not None:
+            return done
         bits = st["bits"]
         B, H, T, D, G, nG = st["B"], st["Hh"], st["T"], st["D"], st["G"], st["nG"]
         q = common.unpack_lowbit(st["packed"], bits, D).to(torch.float32)   # [N,G,D]
@@ -252,7 +244,5 @@ class KVarN(Quantizer):
     def bits_per_element(self, K: torch.Tensor, V: torch.Tensor) -> float:
         # Per G-group: low-bit codes + two FP8 scales + one FP16 zero-point.
         # (Paper App.D accounting -> ~2.25 raw -> reported ~2.3 at 2-bit.)
-        aux = 2 * common.aux_bits(1, self.group_size, 8.0) + common.aux_bits(
-            1, self.group_size, 16.0
-        )
+        aux = common.rtn_aux_bits(self.group_size, 2)
         return 0.5 * ((self.k_bits + aux) + (self.v_bits + aux))
