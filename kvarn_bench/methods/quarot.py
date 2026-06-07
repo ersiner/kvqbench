@@ -24,8 +24,20 @@ class QuaRot(Quantizer):
 
     name = "quarot"
 
-    def __init__(self, k_bits=2, v_bits=2, group_size=128, sink=0, residual=0, **kw):
+    def __init__(
+        self,
+        k_bits=2,
+        v_bits=2,
+        group_size=128,
+        sink=0,
+        residual=0,
+        clip_ratio: float = 0.95,
+        **kw,
+    ):
         super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
+        # QuaRot paper: asymmetric quantization with a constant clipping ratio of
+        # 0.95 (overridable via the ctor, mirroring kvquant's outlier_frac knob).
+        self.clip_ratio = float(clip_ratio)
         self._H_cache: Dict[Tuple[int, str], torch.Tensor] = {}
 
     def _H(self, D: int, device: torch.device) -> torch.Tensor:
@@ -51,7 +63,9 @@ class QuaRot(Quantizer):
         D = body.shape[-1]
         H = self._H(D, body.device)
         Xr = common.apply_hadamard(body, H)                   # rotate channels
-        code, scale, zero = common.rtn_quant_asym(Xr, bits, dim=reduce_dim)
+        code, scale, zero = common.rtn_quant_asym(
+            Xr, bits, dim=reduce_dim, clip_ratio=self.clip_ratio
+        )
         st["packed"] = common.pack_lowbit(code.to(torch.uint8), bits)
         st["numel_last"] = D
         st["scale"] = scale.to(torch.float16)

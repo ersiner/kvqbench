@@ -23,6 +23,21 @@ class _RTNBase(Quantizer):
 
     _reduce_dim: Optional[int] = None
 
+    def __init__(
+        self,
+        k_bits: int = 2,
+        v_bits: int = 2,
+        group_size: int = 128,
+        sink: int = 0,
+        residual: int = 0,
+        clip_ratio: float = 1.0,
+        **kw: Any,
+    ) -> None:
+        super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
+        # Optional QuaRot-style clipping knob; DEFAULT 1.0 == no clip, so the
+        # rtn_tensor/rtn_token/rtn_channel baselines stay byte-identical.
+        self.clip_ratio = float(clip_ratio)
+
     def _quant_one(self, X: torch.Tensor, bits: int) -> Dict[str, Any]:
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(X)
         out: Dict[str, Any] = self._make_state_header(
@@ -37,7 +52,9 @@ class _RTNBase(Quantizer):
             out["scale"] = None
             out["zero"] = None
             return out
-        code, scale, zero = common.rtn_quant_asym(body, bits, dim=self._reduce_dim)
+        code, scale, zero = common.rtn_quant_asym(
+            body, bits, dim=self._reduce_dim, clip_ratio=self.clip_ratio
+        )
         code_u8 = code.to(torch.uint8)
         D = body.shape[-1]
         out["packed"] = common.pack_lowbit(code_u8, bits)

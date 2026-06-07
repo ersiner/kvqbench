@@ -170,6 +170,7 @@ def rtn_quant_asym(
     x: torch.Tensor,
     bits: int,
     dim: Optional[Union[int, Sequence[int]]] = None,
+    clip_ratio: float = 1.0,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Asymmetric affine round-to-nearest quantization.
 
@@ -182,6 +183,16 @@ def rtn_quant_asym(
         -1    -> per-token   (reduce over head_dim on [...,T,D])
         -2    -> per-channel (reduce over seq_len on [...,T,D])
         (a,b) -> reduce over multiple axes
+
+    ``clip_ratio`` (default 1.0) implements QuaRot's constant clipping ratio:
+    when ``clip_ratio < 1.0`` the reduced ``xmax``/``xmin`` are scaled by it
+    BEFORE deriving scale/zero, shrinking the represented range so outliers
+    saturate via the existing ``clamp(..., 0, qmax)``. This mirrors the official
+    QuaRot asymmetric quantizer (``fake_quant/quant_utils.py``,
+    ``find_params_per_token_groupwise``): ``xmax = amax * clip_ratio``,
+    ``xmin = amin * clip_ratio``. With ``clip_ratio == 1.0`` (the default) the
+    math is byte-identical to plain min/max RTN -- the multiply is skipped
+    entirely so existing callers are unaffected.
 
     The returned scale/zero are broadcast-shaped (keepdim) against ``x``.
 
@@ -197,6 +208,9 @@ def rtn_quant_asym(
         dims = (dim,) if isinstance(dim, int) else tuple(dim)
         xmax = xf.amax(dim=dims, keepdim=True)
         xmin = xf.amin(dim=dims, keepdim=True)
+    if clip_ratio != 1.0:
+        xmax = xmax * clip_ratio
+        xmin = xmin * clip_ratio
     scale = ((xmax - xmin) / qmax).clamp_min(1e-8)
     zero = torch.round(-xmin / scale)
     code = torch.clamp(torch.round(xf / scale) + zero, 0, qmax)
