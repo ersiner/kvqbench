@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""run_all.py — runnable harness for the kvarn_bench tensor-level suite.
+"""run_all.py — runnable harness for the kvqbench tensor-level suite.
 
-Drives the four experiment modules in :mod:`kvarn_bench.experiments`, prints
+Drives the four experiment modules in :mod:`kvqbench.experiments`, prints
 clean human-readable summary tables (stdlib + torch only), and writes per-
 experiment JSON plus a ``summary.json`` rollup carrying a ``matches_paper``
 verdict.
@@ -40,7 +40,7 @@ _REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-# NOTE: ``torch`` and the ``kvarn_bench.experiments`` runner registry are
+# NOTE: ``torch`` and the ``kvqbench.experiments`` runner registry are
 # imported LAZILY (inside the functions / code path that actually run
 # experiments), so this module stays importable — and ``--help`` /
 # ``--report-only`` stay usable — on a machine without torch installed.
@@ -54,10 +54,10 @@ EXPERIMENT_IDS: Tuple[int, ...] = (1, 2, 3, 4)
 def _experiment_registry() -> Dict[int, Tuple[str, Callable[..., Dict[str, Any]]]]:
     """Build the id -> (module label, run callable) registry.
 
-    Imported here (not at module top) because ``kvarn_bench.experiments`` pulls
+    Imported here (not at module top) because ``kvqbench.experiments`` pulls
     in torch transitively; only the experiment-RUN path needs it.
     """
-    from kvarn_bench.experiments import (
+    from kvqbench.experiments import (
         exp1_reconstruction,
         exp2_accumulation,
         exp3_outliers,
@@ -395,7 +395,7 @@ def write_json(path: str, obj: Any) -> None:
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="run_all.py",
-        description="Run the kvarn_bench tensor-level KV-quantization suite.",
+        description="Run the kvqbench tensor-level KV-quantization suite.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     p.add_argument(
@@ -498,7 +498,7 @@ def report_only(out_dir: str) -> int:
     """
     out_dir = os.path.abspath(out_dir)
     print("=" * 72)
-    print("kvarn_bench — REPORT-ONLY (re-render from saved JSON, no run)")
+    print("kvqbench — REPORT-ONLY (re-render from saved JSON, no run)")
     print("=" * 72)
     print(f"  results dir : {out_dir}")
 
@@ -575,7 +575,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     suffix = "real" if args.real else "synthetic"
 
     print("=" * 72)
-    print("kvarn_bench — tensor-level KV-cache quantization suite")
+    print("kvqbench — tensor-level KV-cache quantization suite")
     print("=" * 72)
     print(f"  experiments : {exp_ids}")
     print(f"  device      : {device}  (cuda_available={env['cuda_available']})")
@@ -591,7 +591,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     results: Dict[str, Dict[str, Any]] = {}
     timings: Dict[str, float] = {}
 
-    # Build the runner registry here (imports torch via kvarn_bench.experiments).
+    # Build the runner registry here (imports torch via kvqbench.experiments).
     experiments = _experiment_registry()
 
     for n in exp_ids:
@@ -627,7 +627,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ----- rollup ---------------------------------------------------------
     rollup = build_rollup(results)
     summary = {
-        "suite": "kvarn_bench",
+        "suite": "kvqbench",
         "mode": "smoke" if args.smoke else "full",
         "real": bool(args.real),
         "seed": args.seed,

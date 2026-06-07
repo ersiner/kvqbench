@@ -1,4 +1,4 @@
-"""kvarn_bench.common — shared numerical primitives.
+"""kvqbench.common — shared numerical primitives.
 
 Everything here is pure-torch, device-agnostic and batched/vectorized. No
 python loops over tokens in any hot path; group operations use reshape+reduce.

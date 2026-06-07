@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.quarot — QuaRot (Hadamard rotation + RTN).
+"""kvqbench.methods.quarot — QuaRot (Hadamard rotation + RTN).
 
 Apply a normalized Walsh-Hadamard along head_dim (spreads per-channel outliers),
 then asymmetric RTN; store in the rotated frame and apply the inverse Hadamard

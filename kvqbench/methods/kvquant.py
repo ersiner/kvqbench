@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.kvquant — KVQuant uniform+outlier approximation.
+"""kvqbench.methods.kvquant — KVQuant uniform+outlier approximation.
 
 Tensor-level approximation of KVQuant: per-CHANNEL uniform K, per-TOKEN uniform
 V, plus an optional top-p% fp16 outlier mask kept in a sparse side store.

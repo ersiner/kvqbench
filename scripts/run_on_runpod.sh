@@ -42,7 +42,7 @@ PUBKEY="$KEYFILE.pub"
 if [ ! -f "$KEYFILE" ]; then
   echo "[setup] generating ephemeral SSH keypair at remote/ ..."
   mkdir -p "$REPO_ROOT/remote"
-  ssh-keygen -t ed25519 -N "" -C "kvarn-bench-runpod" -f "$KEYFILE" -q
+  ssh-keygen -t ed25519 -N "" -C "kvqbench-runpod" -f "$KEYFILE" -q
   chmod 600 "$KEYFILE"
 fi
 
@@ -77,13 +77,13 @@ tar czf - \
   --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='.venv' \
   --exclude='results/*.json' --exclude='results/*.png' --exclude='results/*.log' \
   --exclude='results/DONE' --exclude='./remote' \
-  . | "${SSH[@]}" root@"$HOST" 'mkdir -p /workspace/qbench/results && tar xzf - -C /workspace/qbench'
+  . | "${SSH[@]}" root@"$HOST" 'mkdir -p /workspace/kvqbench/results && tar xzf - -C /workspace/kvqbench'
 
 echo "[3/5] running benchmark on the pod (smoke -> full -> real + plots) ..."
-"${SSH[@]}" root@"$HOST" 'cd /workspace/qbench && bash scripts/remote_run.sh'
+"${SSH[@]}" root@"$HOST" 'cd /workspace/kvqbench && bash scripts/remote_run.sh'
 
 echo "[4/5] pulling results back to results/ ..."
-"${SSH[@]}" root@"$HOST" 'cd /workspace/qbench && tar czf - results' | tar xzf -
+"${SSH[@]}" root@"$HOST" 'cd /workspace/kvqbench && tar czf - results' | tar xzf -
 
 echo "[ok] done. Results + figures are in $REPO_ROOT/results/"
 ls -1 results/*.json results/*.png 2>/dev/null || true

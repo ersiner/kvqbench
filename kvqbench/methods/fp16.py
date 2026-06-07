@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.fp16 — FP16 reference (identity passthrough).
+"""kvqbench.methods.fp16 — FP16 reference (identity passthrough).
 
 Gold control arm. Round-trip MSE == 0 exactly; bits/element == 16.
 """

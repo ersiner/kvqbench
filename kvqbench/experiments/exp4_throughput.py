@@ -1,4 +1,4 @@
-"""kvarn_bench.experiments.exp4_throughput — Exp.4 GPU throughput & memory.
+"""kvqbench.experiments.exp4_throughput — Exp.4 GPU throughput & memory.
 
 Reproduces the kernel/tensor-level parts of the KVarN paper's Fig.6 (VarN
 overhead) and Fig.11 (dequant kernel time), plus the memory accounting table.

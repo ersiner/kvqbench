@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""results/plots.py -- publication-quality figures for kvarn_bench.
+"""results/plots.py -- publication-quality figures for kvqbench.
 
 Reads the per-experiment JSON written by ``run_all.py`` and, IF ``matplotlib``
 is installed, renders the suite's key figures to PNGs:

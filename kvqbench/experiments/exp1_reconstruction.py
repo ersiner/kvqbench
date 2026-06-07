@@ -1,4 +1,4 @@
-"""kvarn_bench.experiments.exp1_reconstruction — Experiment 1.
+"""kvqbench.experiments.exp1_reconstruction — Experiment 1.
 
 Per-tensor reconstruction error vs bit-width (SPEC experiments[0]).
 

@@ -4,9 +4,9 @@ This module re-implements the *numerical contracts* of the suite's hot paths in
 pure NumPy so they can be exercised on a machine without torch/CUDA (e.g. local
 Python 3.14). It deliberately mirrors the exact conventions of:
 
-  * ``kvarn_bench/common.py``         (Hadamard, pack/unpack, VarN/sinkhorn)
-  * ``kvarn_bench/methods/kvarn.py``  (asymmetric per-row RTN, scale absorption)
-  * ``kvarn_bench/reference_source/sinkhorn.py`` (byte-exact VarN algorithm)
+  * ``kvqbench/common.py``         (Hadamard, pack/unpack, VarN/sinkhorn)
+  * ``kvqbench/methods/kvarn.py``  (asymmetric per-row RTN, scale absorption)
+  * ``kvqbench/reference_source/sinkhorn.py`` (byte-exact VarN algorithm)
 
 Each test asserts an algebraic invariant the GPU code relies on. The real
 torch/CUDA smoke test runs later on the RunPod 4090; this is the cheap pre-flight.

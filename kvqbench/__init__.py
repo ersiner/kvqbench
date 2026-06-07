@@ -1,4 +1,4 @@
-"""kvarn_bench — tensor-level KV-cache quantization benchmark suite.
+"""kvqbench — tensor-level KV-cache quantization benchmark suite.
 
 Shared library for reproducing the KVarN paper's tensor/kernel-level
 experiments (reconstruction error, error accumulation, outlier analysis,

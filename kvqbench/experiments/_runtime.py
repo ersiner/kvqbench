@@ -1,4 +1,4 @@
-"""Shared runtime helpers for the kvarn_bench experiments (arg access, device, seeding)."""
+"""Shared runtime helpers for the kvqbench experiments (arg access, device, seeding)."""
 
 from __future__ import annotations
 

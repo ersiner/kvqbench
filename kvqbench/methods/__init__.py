@@ -1,4 +1,4 @@
-"""kvarn_bench.methods — quantizer registry.
+"""kvqbench.methods — quantizer registry.
 
 REGISTRY maps short name -> Quantizer class. Use :func:`build` to instantiate by
 name, :func:`list_methods` to enumerate available ids, and

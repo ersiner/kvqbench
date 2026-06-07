@@ -1,4 +1,4 @@
-"""kvarn_bench.data — KV tensor sources.
+"""kvqbench.data — KV tensor sources.
 
 Two generators:
 

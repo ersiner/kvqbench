@@ -1,4 +1,4 @@
-# kvarn_bench — tensor-level KV-cache quantization benchmark
+# kvqbench — tensor-level KV-cache quantization benchmark
 
 A reproducible, **tensor/kernel-level** benchmark suite for **KVarN**
 (*"Variance-Normalized KV-Cache Quantization Mitigates Decode-Time Error
@@ -40,7 +40,7 @@ body + R trailing fp16).
 
 ## The 8 methods
 
-Registry id → class (`kvarn_bench/methods/__init__.py`):
+Registry id → class (`kvqbench/methods/__init__.py`):
 
 | id            | class           | K granularity              | V granularity            | rotation | bits/elem (k2v2) |
 |---------------|-----------------|----------------------------|--------------------------|:--------:|:----------------:|
@@ -67,7 +67,7 @@ Documented simplifications (see `SPEC.txt` open_questions and method notes):
 
 ## The 4 experiments (all isolatable)
 
-Each lives in `kvarn_bench/experiments/exp{N}_*.py` and exposes
+Each lives in `kvqbench/experiments/exp{N}_*.py` and exposes
 `run(args, device) -> dict`.
 
 | # | module                | reproduces            | what it measures |
@@ -109,7 +109,7 @@ accumulation, cost) that those tables depend on.
 
 ## Data sources
 
-`kvarn_bench/data.py`:
+`kvqbench/data.py`:
 
 - **Synthetic (default, always available)** — `make_synthetic_kv` builds
   `[B, Hkv, T, D]` tensors with heavy-tailed per-token norms (lognormal σ=1.0) ×
@@ -203,7 +203,7 @@ qbench/
     runpod_ctl.py                # RunPod GraphQL control CLI (local)
   remote/
     id_ed25519, id_ed25519.pub   # SSH keypair for the pod (gitignored private)
-  kvarn_bench/
+  kvqbench/
     common.py                    # hadamard, packing, RTN, variance_normalize, metrics
     data.py                      # synthetic + real KV
     methods/                     # base ABC + 8 quantizers + registry

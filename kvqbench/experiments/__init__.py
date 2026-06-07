@@ -1,4 +1,4 @@
-"""kvarn_bench.experiments — tensor-level experiment modules.
+"""kvqbench.experiments — tensor-level experiment modules.
 
 Each experiment module exposes ``run(args, device) -> dict`` (JSON-serializable)
 and writes nothing itself (the harness saves results). Modules:

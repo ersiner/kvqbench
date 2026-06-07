@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.kvarn — KVarN.
+"""kvqbench.methods.kvarn — KVarN.
 
 Per head, per G=128-token tile:
     CACHE

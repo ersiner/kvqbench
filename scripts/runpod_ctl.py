@@ -2,7 +2,7 @@
 """runpod_ctl.py — self-contained RunPod control CLI (stdlib only).
 
 Drives the RunPod GraphQL API at https://api.runpod.io/graphql to provision /
-inspect / SSH-into / terminate a single on-demand GPU pod for the kvarn_bench
+inspect / SSH-into / terminate a single on-demand GPU pod for the kvqbench
 suite. No third-party deps (urllib + json only).
 
 Subcommands
@@ -49,7 +49,7 @@ API_URL = "https://api.runpod.io/graphql"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
 # A recent, broadly-available runpod/pytorch image tag. Override with --image.
 DEFAULT_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
-DEFAULT_NAME = "kvarn-bench"
+DEFAULT_NAME = "kvqbench"
 DEFAULT_DISK_GB = 40
 DEFAULT_VOLUME_GB = 0
 DEFAULT_PORTS = "22/tcp"
@@ -95,7 +95,7 @@ def read_pubkey(path: str) -> str:
     if not os.path.exists(path):
         raise RunPodError(
             f"SSH public key not found at {path}. Generate one with:\n"
-            f"  ssh-keygen -t ed25519 -N '' -C kvarn-bench "
+            f"  ssh-keygen -t ed25519 -N '' -C kvqbench "
             f"-f {os.path.join(_REPO_ROOT, 'remote', 'id_ed25519')}"
         )
     with open(path) as fh:
@@ -366,7 +366,7 @@ def cmd_terminate(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="runpod_ctl.py",
-        description="Self-contained RunPod GPU pod control for kvarn_bench "
+        description="Self-contained RunPod GPU pod control for kvqbench "
                     "(stdlib only).",
     )
     sub = p.add_subparsers(dest="command", required=True)

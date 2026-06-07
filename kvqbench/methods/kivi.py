@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.kivi — KIVI.
+"""kvqbench.methods.kivi — KIVI.
 
 Per-CHANNEL grouped K (group along the token axis), per-TOKEN grouped V (group
 along the channel axis). Asymmetric RTN, single scale+zero per group. No

@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.base — Quantizer ABC and three-region helper.
+"""kvqbench.methods.base — Quantizer ABC and three-region helper.
 
 Every quantizer subclasses :class:`Quantizer` and implements ``quantize`` /
 ``dequantize`` over K, V tensors of shape ``[B, Hkv, T, D]``. The three-region

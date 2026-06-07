@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.rtn — round-to-nearest (RTN) at three granularities.
+"""kvqbench.methods.rtn — round-to-nearest (RTN) at three granularities.
 
   RTNPerTensor  (name='rtn_tensor')   one scale/zero over the entire tensor.
   RTNPerToken   (name='rtn_token')    one scale/zero per token (reduce head_dim).

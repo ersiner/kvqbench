@@ -1,4 +1,4 @@
-"""kvarn_bench.experiments.exp3_outliers — Experiment 3.
+"""kvqbench.experiments.exp3_outliers — Experiment 3.
 
 Token-scale outlier analysis (magnitude vs direction; channel-outlier joint
 density). Reproduces the paper's Fig.1a/1b and Fig.8 at tensor level.

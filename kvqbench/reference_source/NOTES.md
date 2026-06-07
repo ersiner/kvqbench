@@ -19,7 +19,7 @@
   The `WebFetch` summarizer hallucinated a generic vLLM file listing and reported the wrong root
   paths; `curl` + GitHub API gave the ground truth used here. All 8 files are Apache-2.0 Python,
   saved byte-for-byte under `reference_source/`. **Nothing reconstructed from SPEC** — this is the
-  real shipped code. (SPEC at `/Users/ersiner/dev/ai/qbench/kvarn_bench/SPEC.txt` agrees with it.)
+  real shipped code. (SPEC at `/Users/ersiner/dev/ai/qbench/kvqbench/SPEC.txt` agrees with it.)
 - NOT a separate file: there is **no standalone packing util**. Packing/unpacking lives inside
   `kvarn_store.py` (`_pack_4bit`, `_pack_lowbit`) and `kvarn_decode.py` (`_unpack_4bit`).
 - NOT fetched in detail (large, not core to the port): `kvarn_attn.py` (70 KB vLLM backend glue)

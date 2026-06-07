@@ -1,4 +1,4 @@
-"""kvarn_bench.experiments.exp2_accumulation — Error accumulation over decode.
+"""kvqbench.experiments.exp2_accumulation — Error accumulation over decode.
 
 Reproduces the paper's headline Fig.5 result (experiments[1] in SPEC.txt): the
 *pseudo-decode* attention-output drift experiment, isolated to attention only

@@ -1,4 +1,4 @@
-# kvarn_bench — core runtime dependencies.
+# kvqbench — core runtime dependencies.
 # The tensor-level suite (run_all.py + the four experiments) needs only torch.
 # Everything below the divider is OPTIONAL and lazy-imported; the core run never
 # breaks if an optional package is missing.

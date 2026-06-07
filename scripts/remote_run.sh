@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# remote_run.sh — run the kvarn_bench suite ON a RunPod pod.
+# remote_run.sh — run the kvqbench suite ON a RunPod pod.
 #
 # Sequence:
 #   1. print GPU + torch/CUDA versions (diagnostics)
@@ -41,7 +41,7 @@ exec > >(tee -a "${LOG}") 2>&1
 hr() { printf '%.0s=' {1..72}; printf '\n'; }
 section() { echo; hr; echo "== $*"; hr; }
 
-section "kvarn_bench remote run — $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+section "kvqbench remote run — $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 echo "repo root : ${ROOT_DIR}"
 echo "python    : ${PY} ($(${PY} --version 2>&1))"
 echo "experiments (full): ${EXPERIMENTS}"
@@ -122,7 +122,7 @@ else
   if ${PY} - <<'PYEOF'
 import sys
 try:
-    from kvarn_bench import data
+    from kvqbench import data
     # one short forward; raises RuntimeError (clear msg) if unavailable.
     K, V = data.capture_real_kv(seqlen=128)
     print("real-KV probe OK:", tuple(K.shape))
