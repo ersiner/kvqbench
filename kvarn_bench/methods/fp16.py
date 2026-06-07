@@ -16,6 +16,7 @@ class FP16Ref(Quantizer):
     """Identity quantizer: stores K, V verbatim, reconstructs exactly."""
 
     name = "fp16"
+    fidelity = "faithful"  # exact identity; the lossless reference arm
 
     def quantize(self, K: torch.Tensor, V: torch.Tensor) -> Dict[str, Any]:
         return {

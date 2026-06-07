@@ -1,4 +1,4 @@
-"""kvarn_bench.methods.kvarn — KVarN (proposed).
+"""kvarn_bench.methods.kvarn — KVarN.
 
 Per head, per G=128-token tile:
     CACHE
@@ -47,6 +47,7 @@ class KVarN(Quantizer):
     """KVarN: Hadamard -> dual-axis VarN -> per-row RTN -> scale absorption."""
 
     name = "kvarn"
+    fidelity = "faithful"  # byte-exact to the vendored huawei-csl reference (see reference dir)
 
     def __init__(
         self,
@@ -60,7 +61,7 @@ class KVarN(Quantizer):
         use_varn: bool = True,
         **kw,
     ):
-        # Paper headline is 2/2; shipped public preset is k4v2 (4-bit K, 2-bit V).
+        # Default preset: k4v2 (4-bit K, 2-bit V).
         super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
         self.sinkhorn_iters = int(sinkhorn_iters)
         # Ablation flags: build VarN-only (use_hadamard=False), Hadamard-only

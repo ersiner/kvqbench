@@ -1,7 +1,9 @@
 """kvarn_bench.methods — quantizer registry.
 
 REGISTRY maps short name -> Quantizer class. Use :func:`build` to instantiate by
-name and :func:`list_methods` to enumerate available ids.
+name, :func:`list_methods` to enumerate available ids, and
+:func:`method_fidelity` / :func:`method_deltas` to introspect how faithfully each
+implementation tracks its published method.
 """
 
 from __future__ import annotations
@@ -56,12 +58,32 @@ def validate_methods(names: List[str]) -> List[str]:
     return names
 
 
+def method_fidelity(name: str) -> str:
+    """Return the fidelity tag of ``name`` (``"faithful"`` or ``"approximate"``).
+
+    Reads the class attribute via REGISTRY -- never instantiates the quantizer.
+    """
+    validate_methods([name])
+    return REGISTRY[name].fidelity
+
+
+def method_deltas(name: str) -> Dict[str, str]:
+    """Return ``name``'s divergence notes (empty dict for faithful methods).
+
+    Reads the class attribute via REGISTRY -- never instantiates the quantizer.
+    """
+    validate_methods([name])
+    return dict(REGISTRY[name].deltas)
+
+
 __all__ = [
     "Quantizer",
     "REGISTRY",
     "build",
     "list_methods",
     "validate_methods",
+    "method_fidelity",
+    "method_deltas",
     "FP16Ref",
     "RTNPerTensor",
     "RTNPerToken",

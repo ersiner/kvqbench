@@ -1,12 +1,11 @@
-"""kvarn_bench.methods.quarot — QuaRot / Hadamard-RTN baseline.
+"""kvarn_bench.methods.quarot — QuaRot (Hadamard rotation + RTN).
 
 Apply a normalized Walsh-Hadamard along head_dim (spreads per-channel outliers),
 then asymmetric RTN; store in the rotated frame and apply the inverse Hadamard
 (H is symmetric => its own inverse) after dequant. K uses per-channel RTN, V uses
-per-token RTN (matching the KIVI axis roles). Sink/residual stay fp16.
+per-token RTN (KIVI-style axis roles). Sink/residual stay fp16.
 
-Demonstrates rotation alone fixes channel/direction outliers but NOT per-token
-magnitude (the gap KVarN closes).
+Rotation addresses channel/direction outliers but not per-token magnitude variance.
 """
 
 from __future__ import annotations
@@ -23,6 +22,13 @@ class QuaRot(Quantizer):
     """Hadamard rotation along head_dim, then asymmetric RTN."""
 
     name = "quarot"
+    fidelity = "approximate"
+    deltas = {
+        "axes": "Uses KIVI-style per-channel-K / per-token-V axes rather than "
+        "QuaRot's own KV-axis granularity scheme.",
+        "hadamard": "Deterministic Sylvester-Walsh Hadamard instead of a "
+        "randomized Hadamard rotation (numerically equivalent in expectation).",
+    }
 
     def __init__(
         self,
@@ -35,8 +41,9 @@ class QuaRot(Quantizer):
         **kw,
     ):
         super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
-        # QuaRot paper: asymmetric quantization with a constant clipping ratio of
-        # 0.95 (overridable via the ctor, mirroring kvquant's outlier_frac knob).
+        # Asymmetric quantization with a constant 0.95 clipping ratio (the value
+        # QuaRot specifies; overridable via the ctor, mirroring kvquant's
+        # outlier_frac knob).
         self.clip_ratio = float(clip_ratio)
         self._H_cache: Dict[Tuple[int, str], torch.Tensor] = {}
 

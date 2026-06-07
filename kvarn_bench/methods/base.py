@@ -85,9 +85,27 @@ class Quantizer(abc.ABC):
     codes (uint8) plus aux scales/zeros, and keeps the fp16 sink/residual slices
     verbatim. :meth:`dequantize` reconstructs in the ORIGINAL frame (rotation
     methods apply the inverse Hadamard) at the input shape/dtype.
+
+    Fidelity: each subclass declares :attr:`fidelity` (``"faithful"`` or
+    ``"approximate"``) and, when approximate, a :attr:`deltas` mapping describing
+    where it diverges from the published method. The benchmark reports these
+    alongside every metric so methods are compared honestly (an approximate
+    implementation's numbers are not held against the published method).
     """
 
     name: str = "base"
+
+    #: Fidelity of this implementation to the method's published form:
+    #: ``"faithful"`` (numerically matches the paper / reference implementation)
+    #: or ``"approximate"`` (deliberately simplified -- see :attr:`deltas`).
+    #: Defaults to ``"approximate"`` so a method must EXPLICITLY claim
+    #: faithfulness; an un-annotated new method is never silently over-claimed.
+    fidelity: str = "approximate"
+
+    #: Per-method notes on where an ``"approximate"`` implementation diverges
+    #: from the published method. Maps a short key -> human-readable delta.
+    #: Empty for faithful methods.
+    deltas: Dict[str, str] = {}
 
     def __init__(
         self,

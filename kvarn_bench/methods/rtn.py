@@ -1,11 +1,11 @@
-"""kvarn_bench.methods.rtn — plain RTN baselines at three granularities.
+"""kvarn_bench.methods.rtn — round-to-nearest (RTN) at three granularities.
 
   RTNPerTensor  (name='rtn_tensor')   one scale/zero over the entire tensor.
   RTNPerToken   (name='rtn_token')    one scale/zero per token (reduce head_dim).
   RTNPerChannel (name='rtn_channel')  one scale/zero per channel (reduce seq_len).
 
 All asymmetric affine; sink/residual tokens kept fp16. Body codes packed low-bit.
-These establish the granularity ladder (per-tensor worst, per-channel best for K).
+These span the granularity ladder from per-tensor (coarsest) to per-channel (finest).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from .base import Quantizer, is_passthrough_bits
 class _RTNBase(Quantizer):
     """Shared RTN machinery; subclasses set ``_reduce_dim`` (None / -1 / -2)."""
 
+    fidelity = "faithful"  # textbook asymmetric affine RTN; no canonical paper to diverge from
     _reduce_dim: Optional[int] = None
 
     def __init__(
@@ -35,7 +36,7 @@ class _RTNBase(Quantizer):
     ) -> None:
         super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)
         # Optional QuaRot-style clipping knob; DEFAULT 1.0 == no clip, so the
-        # rtn_tensor/rtn_token/rtn_channel baselines stay byte-identical.
+        # rtn_tensor/rtn_token/rtn_channel variants stay byte-identical.
         self.clip_ratio = float(clip_ratio)
 
     def _quant_one(self, X: torch.Tensor, bits: int) -> Dict[str, Any]:

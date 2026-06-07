@@ -1,9 +1,9 @@
-"""kvarn_bench.methods.kivi — KIVI baseline.
+"""kvarn_bench.methods.kivi — KIVI.
 
 Per-CHANNEL grouped K (group along the token axis), per-TOKEN grouped V (group
 along the channel axis). Asymmetric RTN, single scale+zero per group. No
-rotation, no variance normalization. Native default G=32; run G=128 to match
-KVarN. Sink/residual tokens stay fp16.
+rotation, no variance normalization. Native default G=32; configurable (e.g.
+G=128 for group-size-matched comparison). Sink/residual tokens stay fp16.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ class KIVI(Quantizer):
     """KIVI: per-channel grouped K, per-token grouped V (asymmetric RTN)."""
 
     name = "kivi"
+    fidelity = "faithful"  # matches KIVI's per-channel-K / per-token-V grouped RTN
 
     def __init__(self, k_bits=2, v_bits=2, group_size=128, sink=0, residual=0, **kw):
         super().__init__(k_bits, v_bits, group_size, sink, residual, **kw)

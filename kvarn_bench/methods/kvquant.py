@@ -25,6 +25,14 @@ class KVQuant(Quantizer):
     """Per-channel K / per-token V uniform RTN + top-p% fp16 sparse outliers."""
 
     name = "kvquant"
+    fidelity = "approximate"
+    deltas = {
+        "nuq": "Uniform RTN levels instead of KVQuant's non-uniform "
+        "Fisher-weighted NUQ codebooks (the feature it is named for); this "
+        "under-represents the published quality.",
+        "outliers": "~1% fp16 sparse outliers via per-axis quantile thresholds; "
+        "pre-RoPE quantization omitted.",
+    }
 
     def __init__(
         self,
