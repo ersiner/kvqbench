@@ -19,11 +19,19 @@ cd "$REPO_ROOT"
 GPU="NVIDIA GeForce RTX 4090"
 CLOUD="SECURE"
 KEEP=0
+# Pod resource footprint (lower these to fit busier/community machines if the
+# provisioner returns "machine does not have the resources to deploy your pod").
+VCPU=4
+MEMGB=20
+DISKGB=40
 while [ $# -gt 0 ]; do
   case "$1" in
-    --gpu)   GPU="$2"; shift 2 ;;
-    --cloud) CLOUD="$2"; shift 2 ;;
-    --keep)  KEEP=1; shift ;;
+    --gpu)     GPU="$2"; shift 2 ;;
+    --cloud)   CLOUD="$2"; shift 2 ;;
+    --vcpu)    VCPU="$2"; shift 2 ;;
+    --mem-gb)  MEMGB="$2"; shift 2 ;;
+    --disk-gb) DISKGB="$2"; shift 2 ;;
+    --keep)    KEEP=1; shift ;;
     -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -38,8 +46,9 @@ if [ ! -f "$KEYFILE" ]; then
   chmod 600 "$KEYFILE"
 fi
 
-echo "[1/5] provisioning pod: $GPU ($CLOUD) ..."
-CREATE_OUT="$(python3 scripts/runpod_ctl.py create --gpu "$GPU" --cloud "$CLOUD")"
+echo "[1/5] provisioning pod: $GPU ($CLOUD) [${VCPU}vCPU/${MEMGB}GB/${DISKGB}GB] ..."
+CREATE_OUT="$(python3 scripts/runpod_ctl.py create --gpu "$GPU" --cloud "$CLOUD" \
+  --min-vcpu "$VCPU" --min-mem-gb "$MEMGB" --disk-gb "$DISKGB")"
 echo "$CREATE_OUT"
 POD_ID="$(echo "$CREATE_OUT"  | sed -n 's/^POD_ID=//p')"
 HOST="$(echo "$CREATE_OUT"    | sed -n 's/^export RUNPOD_SSH_HOST=//p')"
