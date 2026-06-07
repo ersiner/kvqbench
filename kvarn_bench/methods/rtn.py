@@ -28,10 +28,7 @@ class _RTNBase(Quantizer):
         out: Dict[str, Any] = {
             "sink": sink_s,
             "residual": res_s,
-            "n_sink": n_sink,
             "n_body": n_body,
-            "n_res": n_res,
-            "shape": tuple(X.shape),
             "dtype": X.dtype,
             "bits": bits,
         }

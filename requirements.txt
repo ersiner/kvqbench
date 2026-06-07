@@ -1,10 +1,9 @@
 # kvarn_bench — core runtime dependencies.
-# The tensor-level suite (run_all.py + the four experiments) needs only torch
-# and numpy. Everything below the divider is OPTIONAL and lazy-imported; the
-# core run never breaks if an optional package is missing.
+# The tensor-level suite (run_all.py + the four experiments) needs only torch.
+# Everything below the divider is OPTIONAL and lazy-imported; the core run never
+# breaks if an optional package is missing.
 
 torch>=2.1
-numpy>=1.24
 
 # -----------------------------------------------------------------------------
 # OPTIONAL EXTRAS — uncomment as needed.
@@ -14,14 +13,15 @@ numpy>=1.24
 #                               real K/V. Without these, --real degrades to a
 #                               clear note and the synthetic path is used.
 #   matplotlib                : enable results/plots.py figure rendering.
-#   fast-hadamard-transform   : O(d log d) Hadamard CUDA kernel for the most
-#                               representative Exp4 throughput numbers (the suite
-#                               falls back to a dense fp32 matmul if absent).
+#   numpy                     : needed by the plots renderer (results/plots.py)
+#                               and the torch-free pre-flight test
+#                               (tests/test_logic_numpy.py); NOT used by the
+#                               benchmark run itself.
 # -----------------------------------------------------------------------------
 # transformers>=4.44
 # accelerate>=0.30
 # matplotlib>=3.7
-# fast-hadamard-transform>=1.0
+# numpy>=1.24
 #
 # On a RunPod runpod/pytorch image torch is preinstalled; remote_run.sh installs
 # the rest. To install everything locally:

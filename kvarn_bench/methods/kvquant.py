@@ -43,8 +43,8 @@ class KVQuant(Quantizer):
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(X)
         st: Dict[str, Any] = {
             "sink": sink_s, "residual": res_s,
-            "n_sink": n_sink, "n_body": n_body, "n_res": n_res,
-            "shape": tuple(X.shape), "dtype": X.dtype, "bits": bits,
+            "n_body": n_body,
+            "dtype": X.dtype, "bits": bits,
             "reduce_dim": reduce_dim,
         }
         if is_passthrough_bits(bits):

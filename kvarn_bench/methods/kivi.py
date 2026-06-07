@@ -42,8 +42,8 @@ class KIVI(Quantizer):
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(K)
         st: Dict[str, Any] = {
             "sink": sink_s, "residual": res_s,
-            "n_sink": n_sink, "n_body": n_body, "n_res": n_res,
-            "shape": tuple(K.shape), "dtype": K.dtype, "bits": self.k_bits,
+            "n_body": n_body,
+            "dtype": K.dtype, "bits": self.k_bits,
         }
         if is_passthrough_bits(self.k_bits):
             st["passthrough"] = body
@@ -89,8 +89,8 @@ class KIVI(Quantizer):
         sink_s, body, res_s, n_sink, n_body, n_res = self._split(V)
         st: Dict[str, Any] = {
             "sink": sink_s, "residual": res_s,
-            "n_sink": n_sink, "n_body": n_body, "n_res": n_res,
-            "shape": tuple(V.shape), "dtype": V.dtype, "bits": self.v_bits,
+            "n_body": n_body,
+            "dtype": V.dtype, "bits": self.v_bits,
         }
         if is_passthrough_bits(self.v_bits):
             st["passthrough"] = body
