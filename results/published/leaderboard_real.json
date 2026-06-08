@@ -1,0 +1,2676 @@
+{
+  "suite": "kvqbench",
+  "scope": "Scope: tensor-level KV-cache quantization metrics only (K/V reconstruction, decode-time error accumulation, outlier structure, memory/throughput). No end-to-end model accuracy is measured.",
+  "method_fidelity": {
+    "fp16": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "kitty": {
+      "fidelity": "approximate",
+      "deltas": {
+        "layout": "Omits Kitty's page-centric two-tensor unified-2-bit decomposition + Triton dequant kernels (system-only; numerics-neutral; Kitty uses its own page layout, not vLLM's)."
+      }
+    },
+    "kivi": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "kvarn": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "kvquant": {
+      "fidelity": "approximate",
+      "deltas": {
+        "nuq": "Non-uniform codebook fit by UNWEIGHTED (MSE) k-means/Lloyd on the tensor at hand, rather than KVQuant's Fisher-sensitivity-weighted k-means calibrated offline (Fisher needs gradients on a calibration set); recovers the non-uniform level placement but not the sensitivity reweighting.",
+        "outliers": "~1% fp16 dense-and-sparse outliers via two-sided per-vector quantile thresholds; pre-RoPE key quantization omitted."
+      }
+    },
+    "polarquant": {
+      "fidelity": "approximate",
+      "deltas": {
+        "v-quant": "Canonical PolarQuant quantizes K only (V fp16); here V is quantized per-token RTN so the method joins the shared bit-width sweep.",
+        "lut": "Omits the decode-time LUT (a speed-only Cartesian remap; PolarQuant uses uniform angle bins, not a learned/k-means codebook)."
+      }
+    },
+    "quarot": {
+      "fidelity": "approximate",
+      "deltas": {
+        "hadamard": "Deterministic Sylvester-Walsh Hadamard instead of QuaRot's randomized fast-Hadamard kernel (equivalent in expectation for power-of-2 head_dim).",
+        "scope": "Cache-only / tensor-level: the V Hadamard is applied directly to the V tile (QuaRot fuses it offline into W_v/W_out), and the Q-side rotation that cancels K's inside Q.K^T is not modeled (no attention-score interaction)."
+      }
+    },
+    "rtn_channel": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "rtn_tensor": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "rtn_token": {
+      "fidelity": "faithful",
+      "deltas": {}
+    },
+    "turboquant": {
+      "fidelity": "approximate",
+      "deltas": {
+        "rotation": "Deterministic Walsh-Hadamard rotation stands in for TurboQuant's QR-of-Gaussian random rotation (same near-Gaussian shaping).",
+        "qjl": "Omits the 1-bit QJL residual transform (TurboQuant's unbiased inner-product estimator); the reconstruction path does not require it."
+      }
+    }
+  },
+  "environment": {
+    "torch": "2.4.1+cu124",
+    "cuda_version": "12.4",
+    "gpu_name": "NVIDIA H100 80GB HBM3",
+    "gpu_capability": "9.0",
+    "platform": "Linux-6.8.0-90-generic-x86_64-with-glibc2.35"
+  },
+  "note": "Derived by scripts/publish_results.py from per-experiment JSON. exp1/exp2/exp4 only (exp3 is diagnostic-only).",
+  "source": "real",
+  "rankings": {
+    "exp1": {
+      "combined_mse@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvquant",
+            "value": 0.19276563823223114,
+            "rank": 2
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.22559410333633423,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 0.3781101405620575,
+            "rank": 4
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.3994947075843811,
+            "rank": 5
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.466010719537735,
+            "rank": 6
+          },
+          {
+            "method": "kitty",
+            "value": 0.46705374121665955,
+            "rank": 7
+          },
+          {
+            "method": "quarot",
+            "value": 0.9111281633377075,
+            "rank": 8
+          },
+          {
+            "method": "turboquant",
+            "value": 0.9237400889396667,
+            "rank": 9
+          },
+          {
+            "method": "rtn_token",
+            "value": 1.3418042659759521,
+            "rank": 10
+          },
+          {
+            "method": "polarquant",
+            "value": 2.2746448516845703,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 4.5483317375183105,
+            "rank": 12
+          }
+        ]
+      },
+      "abs_norm_bias_K@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.13452917337417603,
+            "rank": 2
+          },
+          {
+            "method": "turboquant",
+            "value": 0.1450568288564682,
+            "rank": 3
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.49204179644584656,
+            "rank": 4
+          },
+          {
+            "method": "kvquant",
+            "value": 0.5419487357139587,
+            "rank": 5
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.6995570063591003,
+            "rank": 6
+          },
+          {
+            "method": "kvarn",
+            "value": 0.7271473407745361,
+            "rank": 7
+          },
+          {
+            "method": "kitty",
+            "value": 0.7513406872749329,
+            "rank": 8
+          },
+          {
+            "method": "polarquant",
+            "value": 0.8519110679626465,
+            "rank": 9
+          },
+          {
+            "method": "rtn_channel",
+            "value": 1.134291410446167,
+            "rank": 10
+          },
+          {
+            "method": "quarot",
+            "value": 1.7239793539047241,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 25.916976928710938,
+            "rank": 12
+          }
+        ]
+      },
+      "combined_mse@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.04133417829871178,
+            "rank": 2
+          },
+          {
+            "method": "kvquant",
+            "value": 0.04990599676966667,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 0.06919378787279129,
+            "rank": 4
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.07187554985284805,
+            "rank": 5
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.08848129957914352,
+            "rank": 6
+          },
+          {
+            "method": "kitty",
+            "value": 0.09331736713647842,
+            "rank": 7
+          },
+          {
+            "method": "quarot",
+            "value": 0.17791204154491425,
+            "rank": 8
+          },
+          {
+            "method": "turboquant",
+            "value": 0.23019607365131378,
+            "rank": 9
+          },
+          {
+            "method": "polarquant",
+            "value": 0.42331939935684204,
+            "rank": 10
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.5080157518386841,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 3.617182493209839,
+            "rank": 12
+          }
+        ]
+      },
+      "abs_norm_bias_K@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.09126947075128555,
+            "rank": 2
+          },
+          {
+            "method": "kvquant",
+            "value": 0.12734262645244598,
+            "rank": 3
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.13481272757053375,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 0.13525255024433136,
+            "rank": 5
+          },
+          {
+            "method": "kvarn",
+            "value": 0.13605089485645294,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 0.13728737831115723,
+            "rank": 7
+          },
+          {
+            "method": "kitty",
+            "value": 0.1605939418077469,
+            "rank": 8
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.2192825824022293,
+            "rank": 9
+          },
+          {
+            "method": "quarot",
+            "value": 0.29013803601264954,
+            "rank": 10
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.6963128447532654,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 22.787742614746094,
+            "rank": 12
+          }
+        ]
+      },
+      "combined_mse@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.00901829358190298,
+            "rank": 2
+          },
+          {
+            "method": "kvquant",
+            "value": 0.012527719140052795,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 0.015047778375446796,
+            "rank": 4
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.015695340931415558,
+            "rank": 5
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.019162053242325783,
+            "rank": 6
+          },
+          {
+            "method": "kitty",
+            "value": 0.01974581554532051,
+            "rank": 7
+          },
+          {
+            "method": "quarot",
+            "value": 0.039551444351673126,
+            "rank": 8
+          },
+          {
+            "method": "turboquant",
+            "value": 0.05866127088665962,
+            "rank": 9
+          },
+          {
+            "method": "polarquant",
+            "value": 0.09167807549238205,
+            "rank": 10
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.15714234113693237,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 2.4616386890411377,
+            "rank": 12
+          }
+        ]
+      },
+      "abs_norm_bias_K@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.019895246252417564,
+            "rank": 2
+          },
+          {
+            "method": "polarquant",
+            "value": 0.021832533180713654,
+            "rank": 3
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.02982080914080143,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 0.029827022925019264,
+            "rank": 5
+          },
+          {
+            "method": "kitty",
+            "value": 0.03200503811240196,
+            "rank": 6
+          },
+          {
+            "method": "kvquant",
+            "value": 0.034218866378068924,
+            "rank": 7
+          },
+          {
+            "method": "turboquant",
+            "value": 0.04275994747877121,
+            "rank": 8
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.045126378536224365,
+            "rank": 9
+          },
+          {
+            "method": "quarot",
+            "value": 0.04724854975938797,
+            "rank": 10
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.3724474310874939,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 15.02899169921875,
+            "rank": 12
+          }
+        ]
+      },
+      "combined_mse@b8": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi_g32",
+            "value": 3.1875035347184166e-05,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 5.364932439988479e-05,
+            "rank": 3
+          },
+          {
+            "method": "kivi_g128",
+            "value": 5.535428863367997e-05,
+            "rank": 4
+          },
+          {
+            "method": "rtn_channel",
+            "value": 6.774090434191748e-05,
+            "rank": 5
+          },
+          {
+            "method": "kitty",
+            "value": 7.957734487717971e-05,
+            "rank": 6
+          },
+          {
+            "method": "kvquant",
+            "value": 8.711066038813442e-05,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 0.00034643005346879363,
+            "rank": 8
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0005044018034823239,
+            "rank": 9
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0010187954176217318,
+            "rank": 10
+          },
+          {
+            "method": "quarot",
+            "value": 0.0014722001506015658,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 0.17389331758022308,
+            "rank": 12
+          }
+        ]
+      },
+      "abs_norm_bias_K@b8": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvquant",
+            "value": 8.253360283561051e-05,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 0.0001017003451124765,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 0.00017348384426441044,
+            "rank": 4
+          },
+          {
+            "method": "kivi_g128",
+            "value": 0.00021800684044137597,
+            "rank": 5
+          },
+          {
+            "method": "kivi_g32",
+            "value": 0.0002804943942464888,
+            "rank": 6
+          },
+          {
+            "method": "rtn_channel",
+            "value": 0.0003719906962942332,
+            "rank": 7
+          },
+          {
+            "method": "kitty",
+            "value": 0.0003719906962942332,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0020237313583493233,
+            "rank": 9
+          },
+          {
+            "method": "turboquant",
+            "value": 0.006952332332730293,
+            "rank": 10
+          },
+          {
+            "method": "quarot",
+            "value": 0.146549254655838,
+            "rank": 11
+          },
+          {
+            "method": "rtn_tensor",
+            "value": 0.7612455487251282,
+            "rank": 12
+          }
+        ]
+      }
+    },
+    "exp2": {
+      "accumulated_mae_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "polarquant",
+            "value": 0.002007218761718832,
+            "rank": 2
+          },
+          {
+            "method": "quarot",
+            "value": 0.006231449020560831,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.012143274419941008,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 0.013175526983104646,
+            "rank": 5
+          },
+          {
+            "method": "kitty",
+            "value": 0.018371017649769783,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.019223592709749937,
+            "rank": 7
+          },
+          {
+            "method": "kivi",
+            "value": 0.02385094086639583,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 1.0350444093346596,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1.3046005368232727,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 1.3199284002184868,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 11.206921935081482,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 29.950942754745483,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 32.8279070854187,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 35.34932041168213,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_rev_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.9736547470092773,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1.4810176193714142,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 5.184900909662247,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 7.820739805698395,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 7.841384291648865,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 9.707772731781006,
+            "rank": 7
+          },
+          {
+            "method": "quarot",
+            "value": 10.38402807712555,
+            "rank": 8
+          }
+        ]
+      },
+      "abs_logit_bias_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.012641304871067405,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1.3811324685811996,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 18.07929003238678,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 48.70922040939331,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 154.30541610717773,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 284.2798652648926,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 350.23778915405273,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_var_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 205.33440399169922,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1331.9308624267578,
+            "rank": 3
+          },
+          {
+            "method": "rtn_token",
+            "value": 15048.205078125,
+            "rank": 4
+          },
+          {
+            "method": "kivi",
+            "value": 24143.65771484375,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 32977.60791015625,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 38572.2421875,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 102249.0283203125,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_bias_frac_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 6.946116184793354e-06,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.001571563122072902,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 0.01342288146929852,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.06949322719553713,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 0.5447559038909303,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.6139191342796063,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 0.6769943576241337,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_wht_recon_k_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi",
+            "value": 23.317935705184937,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 29.17932415008545,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 58.31818199157715,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 1467.0907592773438,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 1901.1732025146484,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 6667.951599121094,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 11093.874633789062,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_wht_recon_ratio_last@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kivi",
+            "value": 0.21085619309357367,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 1.019889668176531,
+            "rank": 2
+          },
+          {
+            "method": "polarquant",
+            "value": 1.3948631701875411,
+            "rank": 3
+          },
+          {
+            "method": "quarot",
+            "value": 1.4761847909207269,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 1.480923943178441,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 1.5017228591706722,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 1.5034871888920358,
+            "rank": 7
+          }
+        ]
+      },
+      "accumulated_mae_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.005504282133188099,
+            "rank": 2
+          },
+          {
+            "method": "quarot",
+            "value": 0.006712261587381363,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.008961295709013939,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.009332683868706226,
+            "rank": 5
+          },
+          {
+            "method": "kitty",
+            "value": 0.010927905794233084,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 0.01153232780052349,
+            "rank": 7
+          },
+          {
+            "method": "kivi",
+            "value": 0.013733653468079865,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.20968092046678066,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 0.6907858029007912,
+            "rank": 3
+          },
+          {
+            "method": "kitty",
+            "value": 1.10679529607296,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 4.306025415658951,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 7.414977729320526,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 15.481853723526001,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 21.16809105873108,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_rev_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.20405087806284428,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1.30393685400486,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 2.0527312979102135,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 4.581112086772919,
+            "rank": 5
+          },
+          {
+            "method": "polarquant",
+            "value": 5.274298369884491,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 6.206609725952148,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 6.836888134479523,
+            "rank": 8
+          }
+        ]
+      },
+      "abs_logit_bias_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.011513145407661796,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1.271575152873993,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 3.3823566138744354,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 8.093174487352371,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 22.690313816070557,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 36.913769245147705,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 74.42846918106079,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_var_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 37.98069167137146,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 1273.9156036376953,
+            "rank": 3
+          },
+          {
+            "method": "quarot",
+            "value": 2506.376953125,
+            "rank": 4
+          },
+          {
+            "method": "kivi",
+            "value": 5220.3668212890625,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 9187.228271484375,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 18785.713623046875,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 27044.3564453125,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_bias_frac_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 8.513222517959724e-06,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.001293341549407091,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 0.002217382524737101,
+            "rank": 3
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.003737530420364885,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 0.1293338462703305,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 0.17090432117790438,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 0.229525922424352,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_wht_recon_k_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kivi",
+            "value": 4.59977126121521,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 9.37032163143158,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 10.704976558685303,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 493.6256294250488,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 937.4693374633789,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 1372.1061553955078,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 2056.8375549316406,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_wht_recon_ratio_last@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kivi",
+            "value": 0.20403867107096904,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.8326889146842323,
+            "rank": 2
+          },
+          {
+            "method": "polarquant",
+            "value": 1.4189082282145218,
+            "rank": 3
+          },
+          {
+            "method": "rtn_token",
+            "value": 1.4298349878287833,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 1.486434951049531,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 1.502865749060065,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 1.5099746358888755,
+            "rank": 7
+          }
+        ]
+      },
+      "accumulated_mae_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.002616431622300297,
+            "rank": 2
+          },
+          {
+            "method": "quarot",
+            "value": 0.002765479526715353,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.003203031694283709,
+            "rank": 4
+          },
+          {
+            "method": "kitty",
+            "value": 0.003998709667939693,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0065027272794395685,
+            "rank": 6
+          },
+          {
+            "method": "kivi",
+            "value": 0.008090853574685752,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 0.00951671355869621,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.021723181940615177,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 0.049481446389108896,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 0.26299187913537025,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 0.7733658850193024,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 1.7448828965425491,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 5.416093528270721,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 7.188976764678955,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_kl_rev_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.021673619747161865,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 0.04913143673911691,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 0.4335113409906626,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 1.0666778832674026,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 1.523409515619278,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 3.763806849718094,
+            "rank": 7
+          },
+          {
+            "method": "rtn_token",
+            "value": 4.4155944883823395,
+            "rank": 8
+          }
+        ]
+      },
+      "abs_logit_bias_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.00520222308114171,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 0.35047972947359085,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 3.208079993724823,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 5.842396020889282,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 9.042441487312317,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 10.50420594215393,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 28.680468440055847,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_var_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 8.310705542564392,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 8.654484689235687,
+            "rank": 3
+          },
+          {
+            "method": "quarot",
+            "value": 415.66363525390625,
+            "rank": 4
+          },
+          {
+            "method": "kivi",
+            "value": 1150.3679275512695,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 1393.5621643066406,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 3925.5045471191406,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 5219.011749267578,
+            "rank": 8
+          }
+        ]
+      },
+      "logit_bias_frac_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 5.114986941096647e-06,
+            "rank": 1
+          },
+          {
+            "method": "kivi",
+            "value": 0.008910122167460571,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 0.014916517815389347,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.023956343412710926,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.02788869713301971,
+            "rank": 5
+          },
+          {
+            "method": "polarquant",
+            "value": 0.1400282924227377,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 0.16473779141888592,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_wht_recon_k_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "fp16",
+            "value": 0.0,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 1.0398833453655243,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 1.103254035115242,
+            "rank": 3
+          },
+          {
+            "method": "kvarn",
+            "value": 2.3308973908424377,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 106.9010181427002,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 311.17686462402344,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 378.4462432861328,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 439.4639892578125,
+            "rank": 8
+          }
+        ]
+      },
+      "attn_wht_recon_ratio_last@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kivi",
+            "value": 0.22051070822828134,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 1.0284525098551685,
+            "rank": 2
+          },
+          {
+            "method": "rtn_token",
+            "value": 1.3962617322260154,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 1.4015389685356439,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 1.485024014992121,
+            "rank": 5
+          },
+          {
+            "method": "kvarn",
+            "value": 1.4865745176763983,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 1.4930408713911976,
+            "rank": 7
+          }
+        ]
+      },
+      "logit_mse_slope@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 0.03050400826184818,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.1959171649109114,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 3.5685069979737767,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 5.103648598492369,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 5.510313833753558,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 18.414408388200954,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 28.889342803327875,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_slope@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kitty",
+            "value": 0.00011522716545318769,
+            "rank": 1
+          },
+          {
+            "method": "kivi",
+            "value": 0.000143597221940167,
+            "rank": 2
+          },
+          {
+            "method": "kvarn",
+            "value": 0.00015499017022479057,
+            "rank": 3
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.001399197030950565,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 0.003998569035745929,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 0.004020327687233452,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 0.004184750717072123,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_rev_slope@b2": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kitty",
+            "value": 0.00013978448022295862,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.0001424342832517184,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 0.0006684451366441263,
+            "rank": 3
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0007742872038316225,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0010730941473106486,
+            "rank": 5
+          },
+          {
+            "method": "polarquant",
+            "value": 0.001135432461776321,
+            "rank": 6
+          },
+          {
+            "method": "quarot",
+            "value": 0.0011720546697811646,
+            "rank": 7
+          }
+        ]
+      },
+      "logit_mse_slope@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 0.005649521999331448,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.1880972302864162,
+            "rank": 2
+          },
+          {
+            "method": "quarot",
+            "value": 0.4887248681332535,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 0.7595082541609383,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 1.5990960382607986,
+            "rank": 5
+          },
+          {
+            "method": "polarquant",
+            "value": 3.3068634693456502,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 3.8532256456330534,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_slope@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 3.1240301436518235e-05,
+            "rank": 1
+          },
+          {
+            "method": "kivi",
+            "value": 7.227722234803687e-05,
+            "rank": 2
+          },
+          {
+            "method": "kitty",
+            "value": 9.031105542500123e-05,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 0.00043114416332705674,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 0.0010984786428178887,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0022081103979123776,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.002879191626238338,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_rev_slope@b3": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kvarn",
+            "value": 3.084955235749418e-05,
+            "rank": 1
+          },
+          {
+            "method": "kitty",
+            "value": 0.00011510884281217054,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 0.00024072156637224788,
+            "rank": 3
+          },
+          {
+            "method": "quarot",
+            "value": 0.0006307602183740813,
+            "rank": 4
+          },
+          {
+            "method": "polarquant",
+            "value": 0.0006782795282857871,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0007131747429341405,
+            "rank": 6
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0008835279887172761,
+            "rank": 7
+          }
+        ]
+      },
+      "logit_mse_slope@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kitty",
+            "value": 0.0011963918660949661,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 0.001287603262663332,
+            "rank": 2
+          },
+          {
+            "method": "quarot",
+            "value": 0.07441642806923514,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 0.17106396251303202,
+            "rank": 4
+          },
+          {
+            "method": "turboquant",
+            "value": 0.220788507747267,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.6052567975203753,
+            "rank": 6
+          },
+          {
+            "method": "polarquant",
+            "value": 0.8289485134439116,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_slope@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kitty",
+            "value": 3.046160326543277e-06,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 7.241668040697186e-06,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 2.9347815353619493e-05,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 8.571519291768075e-05,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 0.0002702204693681717,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0008352860797045867,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0009009853883315426,
+            "rank": 7
+          }
+        ]
+      },
+      "attn_kl_rev_slope@b4": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "kitty",
+            "value": 3.02724129375397e-06,
+            "rank": 1
+          },
+          {
+            "method": "kvarn",
+            "value": 7.209118151411253e-06,
+            "rank": 2
+          },
+          {
+            "method": "kivi",
+            "value": 4.918615067025812e-05,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 0.0001523325560489119,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 0.00022633209434596747,
+            "rank": 5
+          },
+          {
+            "method": "turboquant",
+            "value": 0.0005245757508321639,
+            "rank": 6
+          },
+          {
+            "method": "rtn_token",
+            "value": 0.0005425025466993319,
+            "rank": 7
+          }
+        ]
+      }
+    },
+    "exp4": {
+      "effective_bits_per_element": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "rtn_tensor",
+            "value": 2.0000038146972656,
+            "rank": 1
+          },
+          {
+            "method": "rtn_channel",
+            "value": 2.00390625,
+            "rank": 2
+          },
+          {
+            "method": "turboquant",
+            "value": 2.125,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 2.25,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 2.25,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 2.25,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 2.375,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 2.62548828125,
+            "rank": 8
+          },
+          {
+            "method": "kvquant",
+            "value": 2.741182327270508,
+            "rank": 9
+          },
+          {
+            "method": "kitty",
+            "value": 3.37725830078125,
+            "rank": 10
+          },
+          {
+            "method": "fp16",
+            "value": 16.0,
+            "rank": 11
+          }
+        ]
+      },
+      "compression_vs_fp16": {
+        "direction": "higher",
+        "ranking": [
+          {
+            "method": "rtn_tensor",
+            "value": 7.999988555924574,
+            "rank": 1
+          },
+          {
+            "method": "rtn_channel",
+            "value": 7.988298391028766,
+            "rank": 2
+          },
+          {
+            "method": "turboquant",
+            "value": 7.757575757575758,
+            "rank": 3
+          },
+          {
+            "method": "polarquant",
+            "value": 7.6409000816136174,
+            "rank": 4
+          },
+          {
+            "method": "kivi",
+            "value": 7.314285714285714,
+            "rank": 5
+          },
+          {
+            "method": "quarot",
+            "value": 7.314285714285714,
+            "rank": 5
+          },
+          {
+            "method": "rtn_token",
+            "value": 7.314285714285714,
+            "rank": 5
+          },
+          {
+            "method": "kvarn",
+            "value": 7.111111111111111,
+            "rank": 8
+          },
+          {
+            "method": "kitty",
+            "value": 6.821870039295288,
+            "rank": 9
+          },
+          {
+            "method": "kvquant",
+            "value": 6.1372892577772,
+            "rank": 10
+          },
+          {
+            "method": "fp16",
+            "value": 1.0,
+            "rank": 11
+          }
+        ]
+      },
+      "state_bytes_total": {
+        "direction": "lower",
+        "ranking": [
+          {
+            "method": "rtn_tensor",
+            "value": 4194312.0,
+            "rank": 1
+          },
+          {
+            "method": "rtn_channel",
+            "value": 4202496.0,
+            "rank": 2
+          },
+          {
+            "method": "turboquant",
+            "value": 4456448.0,
+            "rank": 3
+          },
+          {
+            "method": "kivi",
+            "value": 4718592.0,
+            "rank": 4
+          },
+          {
+            "method": "quarot",
+            "value": 4718592.0,
+            "rank": 4
+          },
+          {
+            "method": "rtn_token",
+            "value": 4718592.0,
+            "rank": 4
+          },
+          {
+            "method": "kvarn",
+            "value": 4980736.0,
+            "rank": 7
+          },
+          {
+            "method": "polarquant",
+            "value": 5506048.0,
+            "rank": 8
+          },
+          {
+            "method": "kvquant",
+            "value": 5748676.0,
+            "rank": 9
+          },
+          {
+            "method": "kitty",
+            "value": 7082624.0,
+            "rank": 10
+          },
+          {
+            "method": "fp16",
+            "value": 33554432.0,
+            "rank": 11
+          }
+        ]
+      }
+    }
+  },
+  "pareto": {
+    "points": [
+      {
+        "method": "fp16",
+        "bits": 2,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 3,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 4,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 8,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "rtn_tensor",
+        "bits": 2,
+        "bits_per_element": 2.00000007947286,
+        "mse": 4.5483317375183105
+      },
+      {
+        "method": "rtn_tensor",
+        "bits": 3,
+        "bits_per_element": 3.00000007947286,
+        "mse": 3.617182493209839
+      },
+      {
+        "method": "rtn_tensor",
+        "bits": 4,
+        "bits_per_element": 4.000000079472859,
+        "mse": 2.4616386890411377
+      },
+      {
+        "method": "rtn_tensor",
+        "bits": 8,
+        "bits_per_element": 8.00000007947286,
+        "mse": 0.17389331758022308
+      },
+      {
+        "method": "rtn_token",
+        "bits": 2,
+        "bits_per_element": 2.1875,
+        "mse": 1.3418042659759521
+      },
+      {
+        "method": "rtn_token",
+        "bits": 3,
+        "bits_per_element": 3.1875,
+        "mse": 0.5080157518386841
+      },
+      {
+        "method": "rtn_token",
+        "bits": 4,
+        "bits_per_element": 4.1875,
+        "mse": 0.15714234113693237
+      },
+      {
+        "method": "rtn_token",
+        "bits": 8,
+        "bits_per_element": 8.1875,
+        "mse": 0.0010187954176217318
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 2,
+        "bits_per_element": 2.0029296875,
+        "mse": 0.466010719537735
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 3,
+        "bits_per_element": 3.0029296875,
+        "mse": 0.08848129957914352
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 4,
+        "bits_per_element": 4.0029296875,
+        "mse": 0.019162053242325783
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 8,
+        "bits_per_element": 8.0029296875,
+        "mse": 6.774090434191748e-05
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 2,
+        "bits_per_element": 2.75,
+        "mse": 0.22559410333633423
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 3,
+        "bits_per_element": 3.75,
+        "mse": 0.04133417829871178
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 4,
+        "bits_per_element": 4.75,
+        "mse": 0.00901829358190298
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 8,
+        "bits_per_element": 8.75,
+        "mse": 3.1875035347184166e-05
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 2,
+        "bits_per_element": 2.1875,
+        "mse": 0.3994947075843811
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 3,
+        "bits_per_element": 3.1875,
+        "mse": 0.07187554985284805
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 4,
+        "bits_per_element": 4.1875,
+        "mse": 0.015695340931415558
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 8,
+        "bits_per_element": 8.1875,
+        "mse": 5.535428863367997e-05
+      },
+      {
+        "method": "quarot",
+        "bits": 2,
+        "bits_per_element": 2.1875,
+        "mse": 0.9111281633377075
+      },
+      {
+        "method": "quarot",
+        "bits": 3,
+        "bits_per_element": 3.1875,
+        "mse": 0.17791204154491425
+      },
+      {
+        "method": "quarot",
+        "bits": 4,
+        "bits_per_element": 4.1875,
+        "mse": 0.039551444351673126
+      },
+      {
+        "method": "quarot",
+        "bits": 8,
+        "bits_per_element": 8.1875,
+        "mse": 0.0014722001506015658
+      },
+      {
+        "method": "kvquant",
+        "bits": 2,
+        "bits_per_element": 2.60701416015625,
+        "mse": 0.19276563823223114
+      },
+      {
+        "method": "kvquant",
+        "bits": 3,
+        "bits_per_element": 3.6070751953125,
+        "mse": 0.04990599676966667
+      },
+      {
+        "method": "kvquant",
+        "bits": 4,
+        "bits_per_element": 4.607197265625,
+        "mse": 0.012527719140052795
+      },
+      {
+        "method": "kvquant",
+        "bits": 8,
+        "bits_per_element": 8.610859375,
+        "mse": 8.711066038813442e-05
+      },
+      {
+        "method": "kvarn",
+        "bits": 2,
+        "bits_per_element": 2.25,
+        "mse": 0.3781101405620575
+      },
+      {
+        "method": "kvarn",
+        "bits": 3,
+        "bits_per_element": 3.25,
+        "mse": 0.06919378787279129
+      },
+      {
+        "method": "kvarn",
+        "bits": 4,
+        "bits_per_element": 4.25,
+        "mse": 0.015047778375446796
+      },
+      {
+        "method": "kvarn",
+        "bits": 8,
+        "bits_per_element": 8.25,
+        "mse": 5.364932439988479e-05
+      },
+      {
+        "method": "polarquant",
+        "bits": 2,
+        "bits_per_element": 2.093994140625,
+        "mse": 2.2746448516845703
+      },
+      {
+        "method": "polarquant",
+        "bits": 3,
+        "bits_per_element": 3.093994140625,
+        "mse": 0.42331939935684204
+      },
+      {
+        "method": "polarquant",
+        "bits": 4,
+        "bits_per_element": 4.093994140625,
+        "mse": 0.09167807549238205
+      },
+      {
+        "method": "polarquant",
+        "bits": 8,
+        "bits_per_element": 8.093994140625,
+        "mse": 0.00034643005346879363
+      },
+      {
+        "method": "turboquant",
+        "bits": 2,
+        "bits_per_element": 2.0625,
+        "mse": 0.9237400889396667
+      },
+      {
+        "method": "turboquant",
+        "bits": 3,
+        "bits_per_element": 3.0625,
+        "mse": 0.23019607365131378
+      },
+      {
+        "method": "turboquant",
+        "bits": 4,
+        "bits_per_element": 4.0625,
+        "mse": 0.05866127088665962
+      },
+      {
+        "method": "turboquant",
+        "bits": 8,
+        "bits_per_element": 8.0625,
+        "mse": 0.0005044018034823239
+      },
+      {
+        "method": "kitty",
+        "bits": 2,
+        "bits_per_element": 2.34539794921875,
+        "mse": 0.46705374121665955
+      },
+      {
+        "method": "kitty",
+        "bits": 3,
+        "bits_per_element": 3.34539794921875,
+        "mse": 0.09331736713647842
+      },
+      {
+        "method": "kitty",
+        "bits": 4,
+        "bits_per_element": 4.59539794921875,
+        "mse": 0.01974581554532051
+      },
+      {
+        "method": "kitty",
+        "bits": 8,
+        "bits_per_element": 8.09521484375,
+        "mse": 7.957734487717971e-05
+      }
+    ],
+    "frontier": [
+      {
+        "method": "rtn_tensor",
+        "bits": 2,
+        "bits_per_element": 2.00000007947286,
+        "mse": 4.5483317375183105
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 2,
+        "bits_per_element": 2.0029296875,
+        "mse": 0.466010719537735
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 2,
+        "bits_per_element": 2.1875,
+        "mse": 0.3994947075843811
+      },
+      {
+        "method": "kvarn",
+        "bits": 2,
+        "bits_per_element": 2.25,
+        "mse": 0.3781101405620575
+      },
+      {
+        "method": "kvquant",
+        "bits": 2,
+        "bits_per_element": 2.60701416015625,
+        "mse": 0.19276563823223114
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 3,
+        "bits_per_element": 3.0029296875,
+        "mse": 0.08848129957914352
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 3,
+        "bits_per_element": 3.1875,
+        "mse": 0.07187554985284805
+      },
+      {
+        "method": "kvarn",
+        "bits": 3,
+        "bits_per_element": 3.25,
+        "mse": 0.06919378787279129
+      },
+      {
+        "method": "kvquant",
+        "bits": 3,
+        "bits_per_element": 3.6070751953125,
+        "mse": 0.04990599676966667
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 3,
+        "bits_per_element": 3.75,
+        "mse": 0.04133417829871178
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 4,
+        "bits_per_element": 4.0029296875,
+        "mse": 0.019162053242325783
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 4,
+        "bits_per_element": 4.1875,
+        "mse": 0.015695340931415558
+      },
+      {
+        "method": "kvarn",
+        "bits": 4,
+        "bits_per_element": 4.25,
+        "mse": 0.015047778375446796
+      },
+      {
+        "method": "kvquant",
+        "bits": 4,
+        "bits_per_element": 4.607197265625,
+        "mse": 0.012527719140052795
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 4,
+        "bits_per_element": 4.75,
+        "mse": 0.00901829358190298
+      },
+      {
+        "method": "rtn_channel",
+        "bits": 8,
+        "bits_per_element": 8.0029296875,
+        "mse": 6.774090434191748e-05
+      },
+      {
+        "method": "kivi_g128",
+        "bits": 8,
+        "bits_per_element": 8.1875,
+        "mse": 5.535428863367997e-05
+      },
+      {
+        "method": "kvarn",
+        "bits": 8,
+        "bits_per_element": 8.25,
+        "mse": 5.364932439988479e-05
+      },
+      {
+        "method": "kivi_g32",
+        "bits": 8,
+        "bits_per_element": 8.75,
+        "mse": 3.1875035347184166e-05
+      },
+      {
+        "method": "fp16",
+        "bits": 2,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 3,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 4,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      },
+      {
+        "method": "fp16",
+        "bits": 8,
+        "bits_per_element": 16.0,
+        "mse": 0.0
+      }
+    ],
+    "matched_budget": {
+      "2": null,
+      "2.25": {
+        "method": "kvarn",
+        "bits": 2,
+        "bits_per_element": 2.25,
+        "mse": 0.3781101405620575
+      },
+      "2.5": {
+        "method": "kvarn",
+        "bits": 2,
+        "bits_per_element": 2.25,
+        "mse": 0.3781101405620575
+      },
+      "3": {
+        "method": "kvquant",
+        "bits": 2,
+        "bits_per_element": 2.60701416015625,
+        "mse": 0.19276563823223114
+      },
+      "4": {
+        "method": "kivi_g32",
+        "bits": 3,
+        "bits_per_element": 3.75,
+        "mse": 0.04133417829871178
+      },
+      "8": {
+        "method": "kivi_g32",
+        "bits": 4,
+        "bits_per_element": 4.75,
+        "mse": 0.00901829358190298
+      }
+    }
+  },
+  "data_quality": {
+    "per_experiment": {
+      "exp1": {
+        "mse_monotonic_all": true,
+        "fp16_identity_zero": true,
+        "all_methods_b16_zero": true,
+        "local_method_codebook_gap_zero": true
+      },
+      "exp2": {
+        "fp16_accumulated_mae_zero": true,
+        "fp16_accumulated_attn_kl_zero": true
+      },
+      "exp4": {
+        "fp16_bits_per_element_is_16": true
+      }
+    },
+    "all_passed": true,
+    "n_flags": 7,
+    "n_passed": 7
+  }
+}

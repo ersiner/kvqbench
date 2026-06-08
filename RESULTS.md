@@ -1,10 +1,11 @@
 # kvqbench — results
 
 Representative results from the neutral tensor-level KV-cache quantization
-benchmark. The **authoritative, machine-readable** output is
-`results/leaderboard.json` + `results/summary.json` (per-metric per-method
-rankings, matched-budget Pareto, data-quality flags, method fidelity) and
-`results/multi_seed_leaderboard.json` (synthetic mean ± 95% CI); this page is a
+benchmark. The **authoritative, machine-readable** output is committed under
+[`results/published/`](results/published/) — `leaderboard_synthetic.json`,
+`leaderboard_real.json` (per-metric rankings + matched-budget Pareto +
+data-quality + method fidelity, synthetic and real kept separate), and
+`multi_seed_leaderboard.json` (synthetic mean ± 95% CI). This page is a
 human-readable digest of one run.
 
 - **Run:** 2026-06-08, 1× NVIDIA H100 80GB on RunPod (torch 2.4.1+cu124).
@@ -252,7 +253,12 @@ python run_all.py --report-only results/               # re-render, no torch
 
 # on RunPod (provision → sync → run → pull → terminate):
 scripts/run_on_runpod.sh --gpu "NVIDIA H100 80GB HBM3" --cloud SECURE
+
+# regenerate the committed results/published/ leaderboards from saved JSON (no torch):
+python scripts/publish_results.py results/
 ```
 
-Outputs land in `results/` (`exp{1-4}_{synthetic,real}.json`, `summary.json`,
-`leaderboard.json`, `multi_seed_leaderboard.json`, and the figures).
+Outputs land in `results/` (`exp{1-4}_{synthetic,real}.json`, `summary.json` /
+`summary_real.json`, `leaderboard.json` / `leaderboard_real.json`,
+`multi_seed_leaderboard.json`, and the figures). The committed, provenance-clean
+subset is in [`results/published/`](results/published/).

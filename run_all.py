@@ -350,12 +350,23 @@ def _metric(method_values: Dict[str, float], higher_is_better: bool) -> Dict[str
     }
 
 
-def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def extract_metric_values(
+    results: Dict[str, Dict[str, Any]], source: str = "synthetic"
+) -> Dict[str, Any]:
     """Per-metric per-method raw VALUES (pre-ranking) across experiments.
 
     Returns ``{exp: {metric: {"higher_is_better": bool, "values": {method: val}}}}``.
     Shared by the single-run leaderboard and the multi-seed aggregator so both see
     exactly the same metric definitions.
+
+    ``source`` selects which exp1 reconstruction grid to rank: ``"synthetic"``
+    (default) or ``"real"`` -- exp1 always produces BOTH (a synthetic grid plus,
+    on a ``--real`` run, a real grid), so a real leaderboard must read the real
+    grid rather than the always-present synthetic one. exp2/exp4 reflect whatever
+    data their run used, so they are read as-is. The codebook-generalization gap
+    and group-size sweep are synthetic-only by construction (the transfer test's
+    foreign batch is a synthetic draw), so they are emitted only for
+    ``source == "synthetic"``.
     """
     out: Dict[str, Any] = {}
 
@@ -365,7 +376,7 @@ def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     # codebook-generalization gap, and the group-size sensitivity (all lower-better).
     r1 = results.get("exp1")
     if isinstance(r1, dict) and not r1.get("error"):
-        grid = _safe(r1, "synthetic", "grid", default={})
+        grid = _safe(r1, source, "grid", default={})
         bits = _safe(r1, "config", "bit_widths", default=[2, 3, 4, 8, 16])
         exp1: Dict[str, Any] = {}
         for b in bits:
@@ -389,24 +400,26 @@ def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
                 exp1[f"combined_mse@b{b}"] = {"higher_is_better": False, "values": cmse}
             if kbias:
                 exp1[f"abs_norm_bias_K@b{b}"] = {"higher_is_better": False, "values": kbias}
-        # codebook-generalization gap (single representative bit-width).
-        gblk = _safe(r1, "generalization", "codebook_gap", default={})
-        if isinstance(gblk, dict):
-            gbits = _safe(r1, "generalization", "bits", default=2)
-            vals = {lbl: c["rel_gap"] for lbl, c in gblk.items()
-                    if isinstance(c, dict) and isinstance(c.get("rel_gap"), (int, float))}
-            if vals:
-                exp1[f"codebook_generalization_gap@b{gbits}"] = {
-                    "higher_is_better": False, "values": vals}
-        # group-size sensitivity (deduped to one entry per registry method).
-        sblk = _safe(r1, "group_sensitivity", "by_method", default={})
-        if isinstance(sblk, dict):
-            sbits = _safe(r1, "group_sensitivity", "bits", default=2)
-            vals = {nm: c["cv"] for nm, c in sblk.items()
-                    if isinstance(c, dict) and isinstance(c.get("cv"), (int, float))}
-            if vals:
-                exp1[f"group_size_sensitivity@b{sbits}"] = {
-                    "higher_is_better": False, "values": vals}
+        # Codebook-generalization gap + group-size sweep are synthetic-only (the
+        # transfer test's foreign batch is a synthetic draw), so they join the
+        # leaderboard only for the synthetic source.
+        if source == "synthetic":
+            gblk = _safe(r1, "generalization", "codebook_gap", default={})
+            if isinstance(gblk, dict):
+                gbits = _safe(r1, "generalization", "bits", default=2)
+                vals = {lbl: c["rel_gap"] for lbl, c in gblk.items()
+                        if isinstance(c, dict) and isinstance(c.get("rel_gap"), (int, float))}
+                if vals:
+                    exp1[f"codebook_generalization_gap@b{gbits}"] = {
+                        "higher_is_better": False, "values": vals}
+            sblk = _safe(r1, "group_sensitivity", "by_method", default={})
+            if isinstance(sblk, dict):
+                sbits = _safe(r1, "group_sensitivity", "bits", default=2)
+                vals = {nm: c["cv"] for nm, c in sblk.items()
+                        if isinstance(c, dict) and isinstance(c.get("cv"), (int, float))}
+                if vals:
+                    exp1[f"group_size_sensitivity@b{sbits}"] = {
+                        "higher_is_better": False, "values": vals}
         if exp1:
             out["exp1"] = exp1
 
@@ -503,20 +516,23 @@ def extract_metric_values(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
-def build_leaderboard_rankings(results: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def build_leaderboard_rankings(
+    results: Dict[str, Dict[str, Any]], source: str = "synthetic"
+) -> Dict[str, Any]:
     """Per-metric per-method rankings across experiments (method-agnostic).
 
     Each experiment contributes the metrics it measures per method; every metric
     ranks ALL methods that ran, with an explicit better-direction. No method is
     privileged and no paper threshold is applied -- the raw measurements decide
     the order. (exp3 is diagnostic-only and joins once it sweeps all methods.)
+    ``source`` (``"synthetic"`` | ``"real"``) selects the exp1 reconstruction grid.
     """
     return {
         exp: {
             metric: _metric(spec["values"], spec["higher_is_better"])
             for metric, spec in metrics.items()
         }
-        for exp, metrics in extract_metric_values(results).items()
+        for exp, metrics in extract_metric_values(results, source=source).items()
     }
 
 
@@ -546,13 +562,14 @@ _PARETO_BUDGETS = (2.0, 2.25, 2.5, 3.0, 4.0, 8.0)
 
 
 def build_pareto(results: Dict[str, Dict[str, Any]],
-                 budgets=_PARETO_BUDGETS) -> Dict[str, Any]:
+                 budgets=_PARETO_BUDGETS, source: str = "synthetic") -> Dict[str, Any]:
     """Quality-vs-bits Pareto frontier + matched-budget selector, from exp1.
 
     exp1's grid cells carry both ``bits_per_element`` (each method's own budget at
     that config) and ``combined_mse`` (quality), so each (method, bit-width) is a
     point in (bits/elem, MSE) space -- a fair, budget-aware comparison that does
-    not privilege any nominal bit-width. Returns:
+    not privilege any nominal bit-width. ``source`` (``"synthetic"`` | ``"real"``)
+    selects which exp1 grid the points come from. Returns:
       points         -- every {method, bits, bits_per_element, mse} (16-bit excluded);
       frontier       -- non-dominated points (no other has both lower bits/elem AND
                         lower MSE), sorted by bits/elem;
@@ -562,7 +579,7 @@ def build_pareto(results: Dict[str, Dict[str, Any]],
     r1 = results.get("exp1")
     if not isinstance(r1, dict) or r1.get("error"):
         return {}
-    grid = _safe(r1, "synthetic", "grid", default={})
+    grid = _safe(r1, source, "grid", default={})
     bit_widths = _safe(r1, "config", "bit_widths", default=[2, 3, 4, 8, 16])
     points: List[Dict[str, Any]] = []
     for label, cells in (grid.items() if isinstance(grid, dict) else []):
@@ -945,14 +962,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"[exp{n}] (summary print skipped: {type(exc).__name__}: {exc})")
 
     # ----- leaderboard rankings + data-quality ---------------------------
-    rankings = build_leaderboard_rankings(results)
+    # The exp1 reconstruction grid is read from ``suffix`` (real vs synthetic) so
+    # a --real run produces a genuinely REAL leaderboard (exp1 always emits a
+    # synthetic grid too, hence the explicit source). exp2/exp4 reflect their run.
+    rankings = build_leaderboard_rankings(results, source=suffix)
     data_quality = collect_data_quality(results)
-    pareto = build_pareto(results)
+    pareto = build_pareto(results, source=suffix)
     fidelity = _fidelity_table()
     summary = {
         "suite": "kvqbench",
         "mode": "smoke" if args.smoke else "full",
         "real": bool(args.real),
+        "source": suffix,
         "seed": args.seed,
         "scope": _SCOPE_BANNER,
         "experiments_run": exp_ids,
@@ -963,10 +984,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         "pareto": pareto,
         "data_quality": data_quality,
     }
-    summary_path = os.path.join(out_dir, "summary.json")
+    # A --real run writes SUFFIXED files (summary_real.json / leaderboard_real.json)
+    # so it never clobbers the clean synthetic summary.json / leaderboard.json (the
+    # canonical names the README + report_only reference). report_only already
+    # looks for summary{,_synthetic,_real}.json.
+    summary_path = os.path.join(
+        out_dir, "summary_real.json" if args.real else "summary.json")
     write_json(summary_path, summary)
     # Standalone leaderboard deliverable (rankings + pareto + data-quality).
-    leaderboard_path = os.path.join(out_dir, "leaderboard.json")
+    leaderboard_path = os.path.join(
+        out_dir, "leaderboard_real.json" if args.real else "leaderboard.json")
     write_json(leaderboard_path,
                {"rankings": rankings, "pareto": pareto, "data_quality": data_quality})
 

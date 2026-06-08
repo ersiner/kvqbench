@@ -26,8 +26,11 @@ since **moved to be an independent, method-neutral benchmark** where KVarN is on
 method among eleven, with no privileged status (see *Acknowledgments*).
 
 Everything is **explicitly seeded**, runs on a single modest GPU (or CPU for a
-smoke test), and emits human-readable tables plus machine-readable JSON
-(`results/summary.json` and a standalone `results/leaderboard.json`).
+smoke test), and emits human-readable tables plus machine-readable JSON. A local
+run writes the full `results/summary.json` + `results/leaderboard.json`
+(gitignored); the committed, **provenance-clean** leaderboards from one reference
+H100 run live in [`results/published/`](results/published/) (synthetic + real,
+kept separate) and are the in-repo source of truth behind [`RESULTS.md`](RESULTS.md).
 
 ---
 
@@ -306,16 +309,20 @@ The pinned image targets `torch 2.4.0 / CUDA 12.4.1`; any Hopper/Ada GPU works.
     methods/                       # base ABC + 11 quantizers + registry
       kvarn/reference/             # vendored huawei-csl KVarN source (Apache-2.0 provenance)
     experiments/                   # exp1..exp4 + kvarn_deepdive, each run(args, device)->dict
-  results/                         # generated output (gitignored, except plots.py)
+  results/                         # generated output (gitignored, except below)
     plots.py                       # matplotlib figures (tracked source)
-    exp{N}_{synthetic|real}.json   # per-experiment output
-    summary.json                   # rankings + pareto + data_quality + method_fidelity
-    leaderboard.json               # standalone leaderboard deliverable
-    multi_seed_leaderboard.json    # mean±CI (from multi_seed_runner.py)
+    exp{N}_{synthetic|real}.json   # per-experiment output (gitignored)
+    summary.json / summary_real.json       # rankings + pareto + dq + fidelity (gitignored)
+    leaderboard.json / leaderboard_real.json  # standalone deliverable (gitignored)
+    multi_seed_leaderboard.json    # mean±CI from multi_seed_runner.py (gitignored)
+    published/                     # TRACKED, provenance-clean leaderboards (see its README)
+      leaderboard_{synthetic,real}.json
+      multi_seed_leaderboard.json
   scripts/
     run_on_runpod.sh               # one command: create pod → sync → run → pull → terminate
     remote_run.sh                  # runs ON the pod
     runpod_ctl.py                  # RunPod GraphQL control CLI (local)
+    publish_results.py             # derive results/published/ from saved JSON (torch-free)
   remote/                          # SSH keypair + API key (gitignored, never committed)
 ```
 
