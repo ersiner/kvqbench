@@ -541,7 +541,13 @@ def run(args: Any = None, device: Optional[Any] = None) -> Dict[str, Any]:
     seeds = _get(args, "seeds", None)
     if seeds is None:
         n_seeds = int(_get(args, "n_seeds", 1 if smoke else 8))
-        seeds = list(range(n_seeds))
+        # Derive stream seeds from base_seed (matching exp1's ``base_seed + s``)
+        # so the outer ``--seed`` actually shifts the synthetic draws. Critically,
+        # this lets multi_seed_runner.py (n_seeds=1 per outer seed s) produce N
+        # DISTINCT draws -- otherwise every outer seed reused range(1)==[0], giving
+        # a degenerate std==0 CI for every exp2 metric. The default full run
+        # (base_seed=0, n_seeds=8) is unchanged: [0+0 .. 0+7] == range(8).
+        seeds = [base_seed + i for i in range(n_seeds)]
     else:
         seeds = [int(s) for s in seeds]
 
